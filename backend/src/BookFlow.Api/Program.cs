@@ -1,15 +1,188 @@
 using System.Diagnostics;
+using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading.RateLimiting;
 using BookFlow.Api.Formatting;
 using BookFlow.Api.Logging;
 using BookFlow.Api.Middleware;
+using BookFlow.Api.RateLimiting;
 using BookFlow.Api.TestEndpoints;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.OpenApi.Models;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Configure Kestrel Server limits: Enforce 1 MB request body limit globally
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.Limits.MaxRequestBodySize = RequestPayloadSizeLimitMiddleware.MaxPayloadSizeBytes; // 1 MB
+});
+
+// Configure Form / Multipart request limits: Enforce 1 MB limit
+builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(options =>
+{
+    options.MultipartBodyLengthLimit = RequestPayloadSizeLimitMiddleware.MaxPayloadSizeBytes;
+    options.ValueLengthLimit = (int)RequestPayloadSizeLimitMiddleware.MaxPayloadSizeBytes;
+    options.MultipartHeadersLengthLimit = 64 * 1024;
+});
+
+// Configure Forwarded Headers for safe reverse-proxy client IP extraction (ADR-0001, ADR-0003, ADR-0006)
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+
+    // Retain default loopback trust (127.0.0.1 and ::1) based on documented deployment assumption
+    // (ADR-0001 / ADR-0003: Next.js local reverse proxy runs on localhost).
+    options.KnownProxies.Clear();
+    options.KnownProxies.Add(IPAddress.Loopback);
+    options.KnownProxies.Add(IPAddress.IPv6Loopback);
+
+    options.KnownNetworks.Clear();
+    options.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(IPAddress.Loopback, 8));
+    options.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(IPAddress.IPv6Loopback, 128));
+
+    var forwardedConfig = builder.Configuration
+        .GetSection(ForwardedHeadersConfig.SectionName)
+        .Get<ForwardedHeadersConfig>();
+
+    if (forwardedConfig != null)
+    {
+        if (forwardedConfig.ForwardLimit > 0)
+        {
+            options.ForwardLimit = forwardedConfig.ForwardLimit;
+        }
+
+        foreach (var proxy in forwardedConfig.KnownProxies)
+        {
+            if (IPAddress.TryParse(proxy, out var ip))
+            {
+                options.KnownProxies.Add(ip);
+            }
+        }
+
+        foreach (var network in forwardedConfig.KnownNetworks)
+        {
+            var parts = network.Split('/');
+            if (parts.Length == 2 &&
+                IPAddress.TryParse(parts[0], out var prefix) &&
+                int.TryParse(parts[1], out var prefixLength))
+            {
+                options.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(prefix, prefixLength));
+            }
+        }
+    }
+});
+
+// Configure Native In-Memory Rate Limiter (ADR-0006)
+builder.Services.AddRateLimiter(rateLimiterOptions =>
+{
+    rateLimiterOptions.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
+    rateLimiterOptions.OnRejected = async (context, cancellationToken) =>
+    {
+        context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        context.HttpContext.Response.ContentType = "application/problem+json";
+
+        if (context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter))
+        {
+            context.HttpContext.Response.Headers.RetryAfter =
+                ((int)Math.Ceiling(retryAfter.TotalSeconds)).ToString();
+        }
+
+        var traceId = Activity.Current?.Id ?? context.HttpContext.TraceIdentifier;
+
+        var problem = new ProblemDetails
+        {
+            Type = "https://tools.ietf.org/html/rfc9110#section-15.5.30",
+            Title = "Too Many Requests",
+            Status = StatusCodes.Status429TooManyRequests,
+            Detail = "Too many requests. Please try again later.",
+            Instance = context.HttpContext.Request.Path
+        };
+        problem.Extensions["traceId"] = traceId;
+
+        await JsonSerializer.SerializeAsync(
+            context.HttpContext.Response.Body,
+            problem,
+            new JsonSerializerOptions
+            {
+                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                DictionaryKeyPolicy = JsonNamingPolicy.CamelCase,
+                DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+            },
+            cancellationToken);
+    };
+
+    var rateLimitConfig = builder.Configuration
+        .GetSection(RateLimitingOptions.SectionName)
+        .Get<RateLimitingOptions>() ?? new RateLimitingOptions();
+
+    static string GetClientIpPartitionKey(HttpContext httpContext)
+    {
+        var remoteIp = httpContext.Connection.RemoteIpAddress;
+        if (remoteIp == null)
+        {
+            return "unknown";
+        }
+
+        if (remoteIp.IsIPv4MappedToIPv6)
+        {
+            remoteIp = remoteIp.MapToIPv4();
+        }
+
+        return remoteIp.ToString();
+    }
+
+    // Login Policy: 5 req/min/IP
+    rateLimiterOptions.AddPolicy(RateLimitPolicies.Login, httpContext =>
+    {
+        var clientIp = GetClientIpPartitionKey(httpContext);
+        return RateLimitPartition.GetFixedWindowLimiter(
+            clientIp,
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = rateLimitConfig.Login.PermitLimit,
+                Window = TimeSpan.FromSeconds(rateLimitConfig.Login.WindowSeconds),
+                QueueLimit = rateLimitConfig.Login.QueueLimit,
+                AutoReplenishment = true
+            });
+    });
+
+    // Registration Policy: 5 req/hr/IP
+    rateLimiterOptions.AddPolicy(RateLimitPolicies.Registration, httpContext =>
+    {
+        var clientIp = GetClientIpPartitionKey(httpContext);
+        return RateLimitPartition.GetFixedWindowLimiter(
+            clientIp,
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = rateLimitConfig.Registration.PermitLimit,
+                Window = TimeSpan.FromSeconds(rateLimitConfig.Registration.WindowSeconds),
+                QueueLimit = rateLimitConfig.Registration.QueueLimit,
+                AutoReplenishment = true
+            });
+    });
+
+    // Booking Creation Policy: 10 req/min/IP
+    rateLimiterOptions.AddPolicy(RateLimitPolicies.BookingCreation, httpContext =>
+    {
+        var clientIp = GetClientIpPartitionKey(httpContext);
+        return RateLimitPartition.GetFixedWindowLimiter(
+            clientIp,
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = rateLimitConfig.BookingCreation.PermitLimit,
+                Window = TimeSpan.FromSeconds(rateLimitConfig.BookingCreation.WindowSeconds),
+                QueueLimit = rateLimitConfig.BookingCreation.QueueLimit,
+                AutoReplenishment = true
+            });
+    });
+});
 
 // Register Problem Details
 builder.Services.AddProblemDetails();
@@ -79,13 +252,22 @@ builder.Services.AddSwaggerGen(options =>
 
 var app = builder.Build();
 
-// Global Exception Handling Middleware (must be first in pipeline to catch all downstream exceptions)
+// 1. Global Exception Handling Middleware (must be first in pipeline to catch all downstream exceptions)
 app.UseMiddleware<ExceptionHandlingMiddleware>();
 
-// Safe Logging Middleware
+// 2. Forwarded Headers Middleware (must run before rate limiting and logging so client IP is securely extracted)
+app.UseForwardedHeaders();
+
+// 3. Safe Logging Middleware
 app.UseMiddleware<SafeLoggingMiddleware>();
 
-// Status Code Pages for standard RFC 7807 responses on non-exception error statuses (e.g. 404 Not Found)
+// 4. Request Payload Size Limit Middleware (enforces 1 MB limit for POST/PUT)
+app.UseMiddleware<RequestPayloadSizeLimitMiddleware>();
+
+// 5. Rate Limiter Middleware (enforces in-memory rate limiting per client IP)
+app.UseRateLimiter();
+
+// 6. Status Code Pages for standard RFC 7807 responses on non-exception error statuses
 app.UseStatusCodePages(async statusCodeContext =>
 {
     var httpContext = statusCodeContext.HttpContext;
@@ -115,6 +297,16 @@ app.UseStatusCodePages(async statusCodeContext =>
             "https://tools.ietf.org/html/rfc9110#section-15.5.10",
             "Conflict",
             "A conflict occurred with the current state of the resource."
+        ),
+        StatusCodes.Status413PayloadTooLarge => (
+            "https://tools.ietf.org/html/rfc9110#section-15.5.14",
+            "Payload Too Large",
+            "The request payload exceeds the maximum allowed size of 1 MB."
+        ),
+        StatusCodes.Status429TooManyRequests => (
+            "https://tools.ietf.org/html/rfc9110#section-15.5.30",
+            "Too Many Requests",
+            "Too many requests. Please try again later."
         ),
         _ => (
             $"https://tools.ietf.org/html/rfc9110#section-15.{(statusCode >= 500 ? "6" : "5")}",

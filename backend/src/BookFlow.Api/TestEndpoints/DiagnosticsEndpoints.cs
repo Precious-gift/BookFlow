@@ -1,3 +1,4 @@
+using BookFlow.Api.RateLimiting;
 using BookFlow.Application.Exceptions;
 
 namespace BookFlow.Api.TestEndpoints;
@@ -31,6 +32,33 @@ public static class DiagnosticsEndpoints
                 ["CustomerName"] = new[] { "Customer name is required." },
                 ["Customer.PhoneNumber"] = new[] { "Phone number is invalid." }
             });
+        });
+
+        // Diagnostic rate-limiting test endpoints (development only)
+        var rateLimitGroup = group.MapGroup("/rate-limit");
+
+        rateLimitGroup.MapPost("/login", () => Results.Ok(new { status = "success", message = "Login request processed" }))
+            .RequireRateLimiting(RateLimitPolicies.Login);
+
+        rateLimitGroup.MapPost("/registration", () => Results.Ok(new { status = "success", message = "Registration request processed" }))
+            .RequireRateLimiting(RateLimitPolicies.Registration);
+
+        rateLimitGroup.MapPost("/booking", () => Results.Ok(new { status = "success", message = "Booking creation request processed" }))
+            .RequireRateLimiting(RateLimitPolicies.BookingCreation);
+
+        // Diagnostic payload size test endpoints (development only)
+        group.MapPost("/echo-payload", async (HttpRequest request) =>
+        {
+            using var reader = new StreamReader(request.Body);
+            var body = await reader.ReadToEndAsync();
+            return Results.Ok(new { receivedBytes = body.Length });
+        });
+
+        group.MapPut("/echo-payload-put", async (HttpRequest request) =>
+        {
+            using var reader = new StreamReader(request.Body);
+            var body = await reader.ReadToEndAsync();
+            return Results.Ok(new { receivedBytes = body.Length });
         });
     }
 }

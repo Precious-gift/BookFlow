@@ -69,6 +69,12 @@ public class ProductionEnvironmentRestrictionsTests
         var conflictDiagResponse = await client.GetAsync("/api/v1/diagnostics/conflict");
         Assert.Equal(HttpStatusCode.NotFound, conflictDiagResponse.StatusCode);
 
+        var rateLimitDiagResponse = await client.PostAsync("/api/v1/diagnostics/rate-limit/login", null);
+        Assert.Equal(HttpStatusCode.NotFound, rateLimitDiagResponse.StatusCode);
+
+        var payloadDiagResponse = await client.PostAsync("/api/v1/diagnostics/echo-payload", null);
+        Assert.Equal(HttpStatusCode.NotFound, payloadDiagResponse.StatusCode);
+
         // 3. Swagger UI and JSON MUST NOT be accessible in Production -> returns 404
         var swaggerJsonResponse = await client.GetAsync("/swagger/v1/swagger.json");
         Assert.Equal(HttpStatusCode.NotFound, swaggerJsonResponse.StatusCode);

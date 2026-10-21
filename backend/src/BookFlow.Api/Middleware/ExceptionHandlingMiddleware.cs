@@ -122,6 +122,34 @@ public class ExceptionHandlingMiddleware
                 return (StatusCodes.Status409Conflict, problem);
             }
 
+            case BadHttpRequestException badHttpEx:
+            {
+                var statusCode = badHttpEx.StatusCode;
+                var type = statusCode switch
+                {
+                    StatusCodes.Status413PayloadTooLarge => "https://tools.ietf.org/html/rfc9110#section-15.5.14",
+                    StatusCodes.Status400BadRequest => "https://tools.ietf.org/html/rfc9110#section-15.5.1",
+                    _ => $"https://tools.ietf.org/html/rfc9110#section-15.{(statusCode >= 500 ? "6" : "5")}"
+                };
+                var title = statusCode switch
+                {
+                    StatusCodes.Status413PayloadTooLarge => "Payload Too Large",
+                    StatusCodes.Status400BadRequest => "Bad Request",
+                    _ => Microsoft.AspNetCore.WebUtilities.ReasonPhrases.GetReasonPhrase(statusCode) ?? "Bad Request"
+                };
+
+                var problem = new ProblemDetails
+                {
+                    Type = type,
+                    Title = title,
+                    Status = statusCode,
+                    Detail = badHttpEx.Message,
+                    Instance = context.Request.Path
+                };
+                problem.Extensions["traceId"] = traceId;
+                return (statusCode, problem);
+            }
+
             default:
             {
                 // Unhandled internal exception (500)
