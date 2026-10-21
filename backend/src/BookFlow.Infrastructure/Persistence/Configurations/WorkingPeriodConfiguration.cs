@@ -25,6 +25,8 @@ public class WorkingPeriodConfiguration : IEntityTypeConfiguration<WorkingPeriod
         builder.Property(w => w.EndTime)
             .IsRequired();
 
+        builder.HasAlternateKey(w => new { w.Id, w.BusinessId });
+
         builder.HasOne(w => w.Business)
             .WithMany(b => b.WorkingPeriods)
             .HasForeignKey(w => w.BusinessId)

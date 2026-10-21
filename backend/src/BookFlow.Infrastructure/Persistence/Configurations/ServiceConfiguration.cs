@@ -30,6 +30,8 @@ public class ServiceConfiguration : IEntityTypeConfiguration<Service>
             .IsRequired()
             .HasDefaultValue(true);
 
+        builder.HasAlternateKey(s => new { s.Id, s.BusinessId });
+
         builder.HasOne(s => s.Business)
             .WithMany(b => b.Services)
             .HasForeignKey(s => s.BusinessId)
@@ -37,7 +39,8 @@ public class ServiceConfiguration : IEntityTypeConfiguration<Service>
 
         builder.HasMany(s => s.Appointments)
             .WithOne(a => a.Service)
-            .HasForeignKey(a => a.ServiceId)
+            .HasForeignKey(a => new { a.ServiceId, a.BusinessId })
+            .HasPrincipalKey(s => new { s.Id, s.BusinessId })
             .OnDelete(DeleteBehavior.Restrict);
     }
 }

@@ -50,6 +50,11 @@ public class AppointmentConfiguration : IEntityTypeConfiguration<Appointment>
         builder.Property(a => a.RowVersion)
             .IsRowVersion();
 
+        builder.HasAlternateKey(a => new { a.Id, a.BusinessId });
+
+        builder.HasIndex(a => new { a.BusinessId, a.ReferenceCode })
+            .IsUnique();
+
         builder.HasOne(a => a.Business)
             .WithMany(b => b.Appointments)
             .HasForeignKey(a => a.BusinessId)
@@ -57,12 +62,14 @@ public class AppointmentConfiguration : IEntityTypeConfiguration<Appointment>
 
         builder.HasOne(a => a.Customer)
             .WithMany(c => c.Appointments)
-            .HasForeignKey(a => a.CustomerId)
+            .HasForeignKey(a => new { a.CustomerId, a.BusinessId })
+            .HasPrincipalKey(c => new { c.Id, c.BusinessId })
             .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasOne(a => a.Service)
             .WithMany(s => s.Appointments)
-            .HasForeignKey(a => a.ServiceId)
+            .HasForeignKey(a => new { a.ServiceId, a.BusinessId })
+            .HasPrincipalKey(s => new { s.Id, s.BusinessId })
             .OnDelete(DeleteBehavior.Restrict);
     }
 }

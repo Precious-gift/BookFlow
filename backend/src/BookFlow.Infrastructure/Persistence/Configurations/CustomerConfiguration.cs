@@ -34,6 +34,11 @@ public class CustomerConfiguration : IEntityTypeConfiguration<Customer>
             .HasMaxLength(2000)
             .IsRequired(false);
 
+        builder.HasAlternateKey(c => new { c.Id, c.BusinessId });
+
+        builder.HasIndex(c => new { c.BusinessId, c.NormalizedPhone, c.IsPhoneValid })
+            .IsUnique();
+
         builder.HasOne(c => c.Business)
             .WithMany(b => b.Customers)
             .HasForeignKey(c => c.BusinessId)
@@ -41,7 +46,8 @@ public class CustomerConfiguration : IEntityTypeConfiguration<Customer>
 
         builder.HasMany(c => c.Appointments)
             .WithOne(a => a.Customer)
-            .HasForeignKey(a => a.CustomerId)
+            .HasForeignKey(a => new { a.CustomerId, a.BusinessId })
+            .HasPrincipalKey(c => new { c.Id, c.BusinessId })
             .OnDelete(DeleteBehavior.Restrict);
     }
 }

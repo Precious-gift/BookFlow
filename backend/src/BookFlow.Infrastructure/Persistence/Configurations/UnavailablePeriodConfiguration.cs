@@ -25,6 +25,8 @@ public class UnavailablePeriodConfiguration : IEntityTypeConfiguration<Unavailab
             .HasMaxLength(500)
             .IsRequired(false);
 
+        builder.HasAlternateKey(u => new { u.Id, u.BusinessId });
+
         builder.HasOne(u => u.Business)
             .WithMany(b => b.UnavailablePeriods)
             .HasForeignKey(u => u.BusinessId)
