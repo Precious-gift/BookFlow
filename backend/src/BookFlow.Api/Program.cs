@@ -8,11 +8,17 @@ using BookFlow.Api.Logging;
 using BookFlow.Api.Middleware;
 using BookFlow.Api.RateLimiting;
 using BookFlow.Api.TestEndpoints;
+using BookFlow.Application.Interfaces;
+using BookFlow.Infrastructure.Identity;
+using BookFlow.Infrastructure.Persistence;
+using BookFlow.Infrastructure.Services;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi.Models;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -237,6 +243,36 @@ builder.Services.AddControllers()
         options.JsonSerializerOptions.DictionaryKeyPolicy = JsonNamingPolicy.CamelCase;
         options.JsonSerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull;
     });
+
+// Database Persistence Configuration (EF Core with SQL Server)
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
+    ?? "Server=(localdb)\\mssqllocaldb;Database=BookFlowDb;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true";
+
+builder.Services.AddDbContext<BookFlowDbContext>(options =>
+{
+    options.UseSqlServer(connectionString);
+});
+
+// ASP.NET Core Identity Configuration (AddIdentityCore with EF Core stores)
+builder.Services.AddIdentityCore<ApplicationUser>(options =>
+{
+    // Password constraints
+    options.Password.RequireDigit = true;
+    options.Password.RequireLowercase = true;
+    options.Password.RequireNonAlphanumeric = true;
+    options.Password.RequireUppercase = true;
+    options.Password.RequiredLength = 6;
+    options.Password.RequiredUniqueChars = 1;
+
+    // User constraints
+    options.User.RequireUniqueEmail = true;
+})
+.AddRoles<IdentityRole>()
+.AddRoleManager<RoleManager<IdentityRole>>()
+.AddEntityFrameworkStores<BookFlowDbContext>();
+
+// Application Services
+builder.Services.AddScoped<IAuthService, AuthService>();
 
 // OpenAPI / Swagger configuration for /api/v1/
 builder.Services.AddEndpointsApiExplorer();
