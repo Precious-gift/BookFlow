@@ -1,0 +1,143 @@
+/**
+ * Centralized API Client for BookFlow.
+ * Enforces same-origin credentials for session cookie forwarding across the Next.js BFF proxy.
+ * Adheres to ADR-0002, ADR-0003, and Ticket T-12.
+ */
+
+export interface ProblemDetails {
+  type?: string;
+  title?: string;
+  status?: number;
+  detail?: string;
+  instance?: string;
+  errors?: Record<string, string[]>;
+  [key: string]: unknown;
+}
+
+export class ApiClientError extends Error {
+  readonly status: number;
+  readonly problemDetails?: ProblemDetails;
+  readonly response: Response;
+
+  constructor(message: string, response: Response, problemDetails?: ProblemDetails) {
+    super(message);
+    this.name = 'ApiClientError';
+    this.status = response.status;
+    this.response = response;
+    this.problemDetails = problemDetails;
+  }
+}
+
+export interface RequestOptions extends Omit<RequestInit, 'body'> {
+  body?: unknown;
+  params?: Record<string, string | number | boolean | undefined | null>;
+}
+
+/**
+ * Builds a URL with query parameters appended safely.
+ */
+function buildUrl(path: string, params?: Record<string, string | number | boolean | undefined | null>): string {
+  if (!params) return path;
+
+  const searchParams = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null) {
+      searchParams.append(key, String(value));
+    }
+  }
+
+  const queryString = searchParams.toString();
+  if (!queryString) return path;
+
+  const separator = path.includes('?') ? '&' : '?';
+  return `${path}${separator}${queryString}`;
+}
+
+/**
+ * Shared fetch client configured with credentials: 'same-origin'.
+ */
+export async function apiClient<T = unknown>(
+  path: string,
+  options: RequestOptions = {}
+): Promise<T> {
+  const { body, headers = {}, params, ...customConfig } = options;
+
+  const url = buildUrl(path, params);
+
+  const requestHeaders = new Headers(headers as HeadersInit);
+  if (!requestHeaders.has('Accept')) {
+    requestHeaders.set('Accept', 'application/json');
+  }
+
+  let requestBody: BodyInit | undefined = undefined;
+  if (body !== undefined && body !== null) {
+    if (body instanceof FormData || body instanceof URLSearchParams || typeof body === 'string') {
+      requestBody = body as BodyInit;
+    } else {
+      if (!requestHeaders.has('Content-Type')) {
+        requestHeaders.set('Content-Type', 'application/json');
+      }
+      requestBody = JSON.stringify(body);
+    }
+  }
+
+  const config: RequestInit = {
+    method: options.method || (body ? 'POST' : 'GET'),
+    credentials: 'same-origin', // Required by ADR-0002 / T-12 for BFF session cookie forwarding
+    headers: requestHeaders,
+    body: requestBody,
+    ...customConfig,
+  };
+
+  const response = await fetch(url, config);
+
+  if (!response.ok) {
+    let problemDetails: ProblemDetails | undefined = undefined;
+    const contentType = response.headers.get('content-type');
+    if (contentType && (contentType.includes('application/json') || contentType.includes('application/problem+json'))) {
+      try {
+        problemDetails = await response.json();
+      } catch {
+        // Fallback to text if JSON parsing fails
+      }
+    }
+
+    const errorMessage =
+      problemDetails?.detail ||
+      problemDetails?.title ||
+      `HTTP request failed with status ${response.status} (${response.statusText})`;
+
+    throw new ApiClientError(errorMessage, response, problemDetails);
+  }
+
+  // Handle 204 No Content
+  if (response.status === 204) {
+    return undefined as unknown as T;
+  }
+
+  const contentType = response.headers.get('content-type');
+  if (contentType && contentType.includes('application/json')) {
+    return (await response.json()) as T;
+  }
+
+  return (await response.text()) as unknown as T;
+}
+
+export const api = {
+  get: <T>(url: string, options?: Omit<RequestOptions, 'method' | 'body'>) =>
+    apiClient<T>(url, { ...options, method: 'GET' }),
+
+  post: <T>(url: string, body?: unknown, options?: Omit<RequestOptions, 'method' | 'body'>) =>
+    apiClient<T>(url, { ...options, method: 'POST', body }),
+
+  put: <T>(url: string, body?: unknown, options?: Omit<RequestOptions, 'method' | 'body'>) =>
+    apiClient<T>(url, { ...options, method: 'PUT', body }),
+
+  patch: <T>(url: string, body?: unknown, options?: Omit<RequestOptions, 'method' | 'body'>) =>
+    apiClient<T>(url, { ...options, method: 'PATCH', body }),
+
+  delete: <T>(url: string, options?: Omit<RequestOptions, 'method' | 'body'>) =>
+    apiClient<T>(url, { ...options, method: 'DELETE' }),
+};
+
+export default apiClient;

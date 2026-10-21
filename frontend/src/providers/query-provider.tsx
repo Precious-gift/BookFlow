@@ -7,6 +7,8 @@ import {
 } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 
+import { apiClient } from '@/lib/api-client';
+
 /**
  * Creates a configured QueryClient instance.
  */
@@ -17,6 +19,10 @@ function makeQueryClient(): QueryClient {
         staleTime: 60 * 1000,
         refetchOnWindowFocus: false,
         retry: 1,
+        queryFn: async ({ queryKey }) => {
+          const path = Array.isArray(queryKey) ? String(queryKey[0]) : String(queryKey);
+          return apiClient(path);
+        },
       },
     },
   });

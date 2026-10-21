@@ -60,5 +60,36 @@ public static class DiagnosticsEndpoints
             var body = await reader.ReadToEndAsync();
             return Results.Ok(new { receivedBytes = body.Length });
         });
+
+        // Diagnostic multi-cookie test endpoint (development/test only per T-12 POC)
+        group.MapGet("/multi-cookie", (HttpResponse response) =>
+        {
+            response.Cookies.Append(".AspNetCore.Identity.Application", "TestAuthSessionValue123", new CookieOptions
+            {
+                HttpOnly = true,
+                SameSite = SameSiteMode.Lax,
+                Secure = false,
+                Path = "/"
+            });
+
+            response.Cookies.Append("XSRF-TOKEN", "TestXsrfRequestToken456", new CookieOptions
+            {
+                HttpOnly = false,
+                SameSite = SameSiteMode.Lax,
+                Secure = false,
+                Path = "/"
+            });
+
+            response.Cookies.Append(".AspNetCore.Antiforgery.Token", "TestAntiforgeryCookie789", new CookieOptions
+            {
+                HttpOnly = true,
+                SameSite = SameSiteMode.Lax,
+                Secure = false,
+                Path = "/",
+                Expires = new DateTimeOffset(2028, 12, 31, 23, 59, 59, TimeSpan.Zero)
+            });
+
+            return Results.Ok(new { message = "Multiple Set-Cookie headers dispatched successfully" });
+        });
     }
 }
