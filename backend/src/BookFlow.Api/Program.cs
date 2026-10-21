@@ -23,6 +23,8 @@ using Microsoft.OpenApi.Models;
 
 var builder = WebApplication.CreateBuilder(args);
 
+builder.Services.AddHttpContextAccessor();
+
 // Configure Kestrel Server limits: Enforce 1 MB request body limit globally
 builder.WebHost.ConfigureKestrel(options =>
 {
@@ -269,7 +271,55 @@ builder.Services.AddIdentityCore<ApplicationUser>(options =>
 })
 .AddRoles<IdentityRole>()
 .AddRoleManager<RoleManager<IdentityRole>>()
+.AddSignInManager<SignInManager<ApplicationUser>>()
+.AddClaimsPrincipalFactory<ApplicationUserClaimsPrincipalFactory>()
 .AddEntityFrameworkStores<BookFlowDbContext>();
+
+// Authentication & Cookie Configuration (ADR-0002, ADR-0003)
+builder.Services.Configure<SecurityStampValidatorOptions>(options =>
+{
+    // Periodic security-stamp validation interval per ADR-0002 (30-minute default)
+    options.ValidationInterval = TimeSpan.FromMinutes(30);
+});
+
+builder.Services.AddAuthentication(options =>
+{
+    options.DefaultAuthenticateScheme = IdentityConstants.ApplicationScheme;
+    options.DefaultChallengeScheme = IdentityConstants.ApplicationScheme;
+    options.DefaultSignInScheme = IdentityConstants.ApplicationScheme;
+})
+.AddCookie(IdentityConstants.ApplicationScheme, options =>
+{
+    options.Cookie.Name = ".AspNetCore.Identity.Application";
+    options.Cookie.HttpOnly = true;
+    options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
+        ? CookieSecurePolicy.SameAsRequest
+        : CookieSecurePolicy.Always;
+    options.ExpireTimeSpan = TimeSpan.FromDays(14);
+    options.SlidingExpiration = true;
+
+    // Validate security stamp on principal validation events to invalidate revoked sessions
+    options.Events.OnValidatePrincipal = SecurityStampValidator.ValidatePrincipalAsync;
+
+    // Return 401 Unauthorized / 403 Forbidden instead of 302 Found redirects
+    options.Events.OnRedirectToLogin = context =>
+    {
+        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        return Task.CompletedTask;
+    };
+    options.Events.OnRedirectToAccessDenied = context =>
+    {
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return Task.CompletedTask;
+    };
+})
+.AddCookie(IdentityConstants.TwoFactorRememberMeScheme, options =>
+{
+    options.Cookie.Name = ".AspNetCore.Identity.TwoFactorRememberMe";
+});
+
+builder.Services.AddAuthorization();
 
 // Application Services
 builder.Services.AddScoped<IAuthService, AuthService>();
@@ -323,6 +373,11 @@ app.UseStatusCodePages(async statusCodeContext =>
             "https://tools.ietf.org/html/rfc9110#section-15.5.1",
             "Bad Request",
             "The request could not be processed due to invalid syntax or parameters."
+        ),
+        StatusCodes.Status401Unauthorized => (
+            "https://tools.ietf.org/html/rfc9110#section-15.5.2",
+            "Unauthorized",
+            "Authentication is required to access this resource."
         ),
         StatusCodes.Status404NotFound => (
             "https://tools.ietf.org/html/rfc9110#section-15.5.5",
@@ -386,6 +441,9 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
+
+app.UseAuthentication();
+app.UseAuthorization();
 
 app.MapControllers();
 

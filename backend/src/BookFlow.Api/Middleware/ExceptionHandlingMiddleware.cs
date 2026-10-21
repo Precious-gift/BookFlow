@@ -122,6 +122,20 @@ public class ExceptionHandlingMiddleware
                 return (StatusCodes.Status409Conflict, problem);
             }
 
+            case UnauthorizedException unauthEx:
+            {
+                var problem = new ProblemDetails
+                {
+                    Type = "https://tools.ietf.org/html/rfc9110#section-15.5.2",
+                    Title = "Unauthorized",
+                    Status = StatusCodes.Status401Unauthorized,
+                    Detail = unauthEx.Message,
+                    Instance = context.Request.Path
+                };
+                problem.Extensions["traceId"] = traceId;
+                return (StatusCodes.Status401Unauthorized, problem);
+            }
+
             case BadHttpRequestException badHttpEx:
             {
                 var statusCode = badHttpEx.StatusCode;

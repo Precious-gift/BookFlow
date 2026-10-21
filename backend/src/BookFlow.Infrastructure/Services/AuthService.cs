@@ -1,3 +1,4 @@
+using System.Security.Claims;
 using BookFlow.Application.Exceptions;
 using BookFlow.Application.Interfaces;
 using BookFlow.Application.Models.Auth;
@@ -14,19 +15,23 @@ namespace BookFlow.Infrastructure.Services;
 public class AuthService : IAuthService
 {
     public const string OwnerRole = "Owner";
+    public const string AdminRole = "Admin";
 
     private readonly UserManager<ApplicationUser> _userManager;
+    private readonly SignInManager<ApplicationUser> _signInManager;
     private readonly RoleManager<IdentityRole> _roleManager;
     private readonly BookFlowDbContext _dbContext;
     private readonly ILogger<AuthService> _logger;
 
     public AuthService(
         UserManager<ApplicationUser> userManager,
+        SignInManager<ApplicationUser> signInManager,
         RoleManager<IdentityRole> roleManager,
         BookFlowDbContext dbContext,
         ILogger<AuthService> logger)
     {
         _userManager = userManager;
+        _signInManager = signInManager;
         _roleManager = roleManager;
         _dbContext = dbContext;
         _logger = logger;
@@ -115,6 +120,199 @@ public class AuthService : IAuthService
             }
             _dbContext.ChangeTracker.Clear();
             throw;
+        }
+    }
+
+    public async Task<bool> LoginAsync(LoginRequest request, CancellationToken cancellationToken = default)
+    {
+        ValidateLoginRequest(request);
+
+        var trimmedEmail = request.Email.Trim();
+        var user = await _userManager.FindByEmailAsync(trimmedEmail);
+        if (user == null)
+        {
+            // Account-enumeration mitigation: do not reveal user existence
+            throw new UnauthorizedException("Invalid email or password.");
+        }
+
+        var result = await _signInManager.PasswordSignInAsync(
+            user.UserName ?? trimmedEmail,
+            request.Password,
+            isPersistent: true,
+            lockoutOnFailure: false);
+
+        if (!result.Succeeded)
+        {
+            throw new UnauthorizedException("Invalid email or password.");
+        }
+
+        _logger.LogInformation("User {UserId} successfully signed in.", user.Id);
+        return true;
+    }
+
+    public async Task LogoutAsync()
+    {
+        await _signInManager.SignOutAsync();
+        _logger.LogInformation("Current user session signed out.");
+    }
+
+    public async Task<AuthMeResponse> GetCurrentUserAsync(ClaimsPrincipal principal, CancellationToken cancellationToken = default)
+    {
+        var userId = _userManager.GetUserId(principal);
+        if (string.IsNullOrEmpty(userId))
+        {
+            throw new UnauthorizedException("User is not authenticated.");
+        }
+
+        var user = await _userManager.FindByIdAsync(userId);
+        if (user == null)
+        {
+            throw new UnauthorizedException("Authenticated user account was not found.");
+        }
+
+        var roles = await _userManager.GetRolesAsync(user);
+
+        string resolvedRole;
+        Guid? businessId = null;
+
+        if (roles.Contains(AdminRole))
+        {
+            resolvedRole = AdminRole;
+            businessId = null;
+        }
+        else if (roles.Contains(OwnerRole))
+        {
+            resolvedRole = OwnerRole;
+
+            var business = await _dbContext.Businesses
+                .AsNoTracking()
+                .FirstOrDefaultAsync(b => b.OwnerId == user.Id, cancellationToken);
+
+            if (business == null)
+            {
+                // ADR-0004 §4: Orphaned principal returns 404 Not Found
+                throw new NotFoundException("Business associated with this owner account was not found.");
+            }
+
+            businessId = business.Id;
+        }
+        else
+        {
+            throw new UnauthorizedException("User has no authorized role.");
+        }
+
+        return new AuthMeResponse
+        {
+            Id = user.Id,
+            Email = user.Email ?? string.Empty,
+            Role = resolvedRole,
+            BusinessId = businessId
+        };
+    }
+
+    public async Task ChangePasswordAsync(ClaimsPrincipal principal, ChangePasswordRequest request, CancellationToken cancellationToken = default)
+    {
+        ValidateChangePasswordRequest(request);
+
+        var userId = _userManager.GetUserId(principal);
+        if (string.IsNullOrEmpty(userId))
+        {
+            throw new UnauthorizedException("User is not authenticated.");
+        }
+
+        var user = await _userManager.FindByIdAsync(userId);
+        if (user == null)
+        {
+            throw new UnauthorizedException("Authenticated user account was not found.");
+        }
+
+        var result = await _userManager.ChangePasswordAsync(user, request.CurrentPassword, request.NewPassword);
+        if (!result.Succeeded)
+        {
+            var errors = new Dictionary<string, List<string>>();
+
+            foreach (var error in result.Errors)
+            {
+                if (error.Code.Contains("PasswordMismatch", StringComparison.OrdinalIgnoreCase))
+                {
+                    AddError(errors, "currentPassword", "Current password is incorrect.");
+                }
+                else
+                {
+                    AddError(errors, "newPassword", error.Description);
+                }
+            }
+
+            throw new ValidationException(errors.ToDictionary(k => k.Key, v => v.Value.ToArray()));
+        }
+
+        // T-09: Update security stamp upon password change
+        await _userManager.UpdateSecurityStampAsync(user);
+
+        _logger.LogInformation("Password successfully updated for user {UserId}.", user.Id);
+    }
+
+    private static void ValidateLoginRequest(LoginRequest request)
+    {
+        var errors = new Dictionary<string, List<string>>();
+
+        if (string.IsNullOrWhiteSpace(request.Email))
+        {
+            AddError(errors, "email", "Email is required.");
+        }
+        else
+        {
+            var trimmedEmail = request.Email.Trim();
+            if (trimmedEmail.Length > 256)
+            {
+                AddError(errors, "email", "Email must not exceed 256 characters.");
+            }
+
+            if (!new System.ComponentModel.DataAnnotations.EmailAddressAttribute().IsValid(trimmedEmail))
+            {
+                AddError(errors, "email", "Invalid email format.");
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(request.Password))
+        {
+            AddError(errors, "password", "Password is required.");
+        }
+
+        if (errors.Count > 0)
+        {
+            var dict = errors.ToDictionary(k => k.Key, v => v.Value.ToArray());
+            throw new ValidationException(dict);
+        }
+    }
+
+    private static void ValidateChangePasswordRequest(ChangePasswordRequest request)
+    {
+        var errors = new Dictionary<string, List<string>>();
+
+        if (string.IsNullOrWhiteSpace(request.CurrentPassword))
+        {
+            AddError(errors, "currentPassword", "Current password is required.");
+        }
+
+        if (string.IsNullOrWhiteSpace(request.NewPassword))
+        {
+            AddError(errors, "newPassword", "New password is required.");
+        }
+        else if (request.NewPassword.Length < 6)
+        {
+            AddError(errors, "newPassword", "New password must be at least 6 characters.");
+        }
+
+        if (!string.IsNullOrEmpty(request.ConfirmPassword) && request.NewPassword != request.ConfirmPassword)
+        {
+            AddError(errors, "confirmPassword", "New password and confirmation password do not match.");
+        }
+
+        if (errors.Count > 0)
+        {
+            var dict = errors.ToDictionary(k => k.Key, v => v.Value.ToArray());
+            throw new ValidationException(dict);
         }
     }
 
