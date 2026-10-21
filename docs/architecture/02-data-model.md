@@ -87,7 +87,7 @@ erDiagram
 
 ## Entity Responsibilities and Ownership
 
-- **ApplicationUser:** Managed by ASP.NET Core Identity. Extends `IdentityUser` and handles authentication and roles (`Owner`, `Admin`).
+- **ApplicationUser:** Managed by ASP.NET Core Identity in `BookFlow.Infrastructure.Identity`. Extends `IdentityUser` and handles authentication and roles (`Owner`, `Admin`). Domain business entities reference ownership through `Business.OwnerId` to preserve zero external package dependencies in the Domain layer.
 - **Business:** The core tenant entity. Enforces a **strict 1:1 ownership** via a `UNIQUE` constraint on `OwnerId`. The `IsActive` flag controls the platform-level activation state, distinct from `Service.IsActive`. This governs public discoverability and owner mutation access.
 - **Service:** Business offerings containing duration and price.
 - **Customer:** A tenant-scoped CRM record created during guest booking.
