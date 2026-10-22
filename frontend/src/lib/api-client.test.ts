@@ -3,13 +3,20 @@ import { apiClient, api, ApiClientError } from './api-client';
 
 describe('apiClient', () => {
   const originalFetch = globalThis.fetch;
+  let cookieStore = '';
 
   beforeEach(() => {
     vi.restoreAllMocks();
+    cookieStore = '';
+    vi.spyOn(document, 'cookie', 'get').mockImplementation(() => cookieStore);
+    vi.spyOn(document, 'cookie', 'set').mockImplementation((val: string) => {
+      cookieStore = val;
+    });
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
   });
 
   it('enforces credentials: "same-origin" on GET requests', async () => {
@@ -113,5 +120,113 @@ describe('apiClient', () => {
 
     const result = await api.delete('/api/v1/items/123');
     expect(result).toBeUndefined();
+  });
+
+  describe('CSRF protection interceptor (T-13 / ADR-0003)', () => {
+    it('automatically attaches X-XSRF-TOKEN header to unsafe requests when cookie exists', async () => {
+      document.cookie = 'XSRF-TOKEN=test-csrf-token-123';
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ success: true }),
+      });
+      globalThis.fetch = mockFetch;
+
+      await api.post('/api/v1/appointments', { title: 'Consultation' });
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const [, config] = mockFetch.mock.calls[0];
+      expect(config.headers.get('X-XSRF-TOKEN')).toBe('test-csrf-token-123');
+    });
+
+    it('attaches X-XSRF-TOKEN to PUT, PATCH, and DELETE requests', async () => {
+      document.cookie = 'XSRF-TOKEN=mutating-token';
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 204,
+        headers: new Headers(),
+      });
+      globalThis.fetch = mockFetch;
+
+      await api.put('/api/v1/appointments/1', { title: 'Update' });
+      expect(mockFetch.mock.calls[0][1].headers.get('X-XSRF-TOKEN')).toBe('mutating-token');
+
+      await api.patch('/api/v1/appointments/1', { title: 'Patch' });
+      expect(mockFetch.mock.calls[1][1].headers.get('X-XSRF-TOKEN')).toBe('mutating-token');
+
+      await api.delete('/api/v1/appointments/1');
+      expect(mockFetch.mock.calls[2][1].headers.get('X-XSRF-TOKEN')).toBe('mutating-token');
+    });
+
+    it('does NOT attach X-XSRF-TOKEN header to safe GET requests', async () => {
+      document.cookie = 'XSRF-TOKEN=test-csrf-token-123';
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({}),
+      });
+      globalThis.fetch = mockFetch;
+
+      await api.get('/api/v1/appointments');
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const [, config] = mockFetch.mock.calls[0];
+      expect(config.headers.has('X-XSRF-TOKEN')).toBe(false);
+    });
+
+    it('preserves caller-specified X-XSRF-TOKEN header', async () => {
+      document.cookie = 'XSRF-TOKEN=default-cookie-token';
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({}),
+      });
+      globalThis.fetch = mockFetch;
+
+      await api.post('/api/v1/appointments', {}, {
+        headers: { 'X-XSRF-TOKEN': 'custom-override-token' },
+      });
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const [, config] = mockFetch.mock.calls[0];
+      expect(config.headers.get('X-XSRF-TOKEN')).toBe('custom-override-token');
+    });
+
+    it('skips CSRF header attachment when skipCsrf: true is provided', async () => {
+      document.cookie = 'XSRF-TOKEN=test-token';
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({}),
+      });
+      globalThis.fetch = mockFetch;
+
+      await api.post('/api/v1/auth/register', {}, { skipCsrf: true });
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const [, config] = mockFetch.mock.calls[0];
+      expect(config.headers.has('X-XSRF-TOKEN')).toBe(false);
+    });
+
+    it('does NOT attach X-XSRF-TOKEN header when token cookie is absent', async () => {
+      cookieStore = '';
+      const mockFetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': 'application/json' }),
+        json: async () => ({ created: true }),
+      });
+      globalThis.fetch = mockFetch;
+
+      await api.post('/api/v1/items', { name: 'Item' });
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const [, config] = mockFetch.mock.calls[0];
+      expect(config.headers.has('X-XSRF-TOKEN')).toBe(false);
+    });
   });
 });

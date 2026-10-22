@@ -7,6 +7,7 @@ using BookFlow.Api.Formatting;
 using BookFlow.Api.Logging;
 using BookFlow.Api.Middleware;
 using BookFlow.Api.RateLimiting;
+using BookFlow.Api.Security;
 using BookFlow.Api.TestEndpoints;
 using BookFlow.Application.Interfaces;
 using BookFlow.Infrastructure.Identity;
@@ -198,8 +199,31 @@ builder.Services.AddProblemDetails();
 // Register Safe Logging
 builder.Logging.AddSafeLogging();
 
+// Configure Origin / Referer Validation (ADR-0003 §3)
+builder.Services.Configure<OriginValidationOptions>(
+    builder.Configuration.GetSection(OriginValidationOptions.SectionName));
+
+// Configure Antiforgery / CSRF Protection (ADR-0003 §2, §5)
+builder.Services.AddAntiforgery(options =>
+{
+    options.HeaderName = "X-XSRF-TOKEN";
+    options.Cookie.Name = ".AspNetCore.Antiforgery";
+    options.Cookie.HttpOnly = true;
+    options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
+        ? CookieSecurePolicy.SameAsRequest
+        : CookieSecurePolicy.Always;
+});
+
 // Register Controllers with custom RFC 7807 validation problem details and camelCase options
-builder.Services.AddControllers()
+builder.Services.AddControllersWithViews(options =>
+{
+    // Strict Origin/Referer matching against allowlist for unsafe methods (ADR-0003 §3)
+    options.Filters.Add<OriginValidationFilter>();
+
+    // Global CSRF synchronizer token validation on unsafe methods (ADR-0003 §2)
+    options.Filters.Add(new AutoValidateAntiforgeryTokenAttribute());
+})
     .ConfigureApplicationPartManager(manager =>
     {
         manager.FeatureProviders.Add(

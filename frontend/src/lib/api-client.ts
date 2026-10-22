@@ -4,6 +4,8 @@
  * Adheres to ADR-0002, ADR-0003, and Ticket T-12.
  */
 
+import { CSRF_HEADER_NAME, getXsrfTokenFromCookie } from './csrf';
+
 export interface ProblemDetails {
   type?: string;
   title?: string;
@@ -31,6 +33,7 @@ export class ApiClientError extends Error {
 export interface RequestOptions extends Omit<RequestInit, 'body'> {
   body?: unknown;
   params?: Record<string, string | number | boolean | undefined | null>;
+  skipCsrf?: boolean;
 }
 
 /**
@@ -53,20 +56,34 @@ function buildUrl(path: string, params?: Record<string, string | number | boolea
   return `${path}${separator}${queryString}`;
 }
 
+const UNSAFE_HTTP_METHODS = new Set(['POST', 'PUT', 'DELETE', 'PATCH']);
+
 /**
- * Shared fetch client configured with credentials: 'same-origin'.
+ * Shared fetch client configured with credentials: 'same-origin' and CSRF header attachment.
  */
 export async function apiClient<T = unknown>(
   path: string,
   options: RequestOptions = {}
 ): Promise<T> {
-  const { body, headers = {}, params, ...customConfig } = options;
+  const { body, headers = {}, params, skipCsrf, ...customConfig } = options;
 
   const url = buildUrl(path, params);
 
   const requestHeaders = new Headers(headers as HeadersInit);
   if (!requestHeaders.has('Accept')) {
     requestHeaders.set('Accept', 'application/json');
+  }
+
+  const method = (options.method || (body ? 'POST' : 'GET')).toUpperCase();
+
+  // Attach CSRF token on mutating requests according to ADR-0003 and Ticket T-13
+  if (UNSAFE_HTTP_METHODS.has(method) && !skipCsrf) {
+    if (!requestHeaders.has(CSRF_HEADER_NAME)) {
+      const token = getXsrfTokenFromCookie();
+      if (token) {
+        requestHeaders.set(CSRF_HEADER_NAME, token);
+      }
+    }
   }
 
   let requestBody: BodyInit | undefined = undefined;
@@ -82,7 +99,7 @@ export async function apiClient<T = unknown>(
   }
 
   const config: RequestInit = {
-    method: options.method || (body ? 'POST' : 'GET'),
+    method,
     credentials: 'same-origin', // Required by ADR-0002 / T-12 for BFF session cookie forwarding
     headers: requestHeaders,
     body: requestBody,

@@ -5,9 +5,10 @@ import {
   QueryClient,
   QueryClientProvider as TanStackQueryClientProvider,
 } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 
 import { apiClient } from '@/lib/api-client';
+import { bootstrapCsrf } from '@/lib/csrf';
 
 /**
  * Creates a configured QueryClient instance.
@@ -48,10 +49,16 @@ export function getQueryClient(): QueryClient {
 
 /**
  * Global TanStack Query Client Provider for BookFlow.
- * Enforces proper client boundary and safe lifecycle across Suspense renders.
+ * Enforces proper client boundary, bootstraps CSRF antiforgery tokens,
+ * and maintains safe lifecycle across Suspense renders.
  */
 export function QueryProvider({ children }: { children: ReactNode }) {
   const queryClient = getQueryClient();
+
+  useEffect(() => {
+    // Proactively bootstrap CSRF request token on client mount (T-13 / ADR-0003)
+    bootstrapCsrf().catch(() => {});
+  }, []);
 
   return (
     <TanStackQueryClientProvider client={queryClient}>

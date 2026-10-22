@@ -85,10 +85,7 @@ public class AuthEndpointTests : IClassFixture<BookFlowAuthTestFactory>
 
     private HttpClient CreateClientWithUniqueIp()
     {
-        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions
-        {
-            AllowAutoRedirect = false
-        });
+        var client = _factory.CreateDefaultClient(new TestCsrfClientHandler());
         var octet3 = Interlocked.Increment(ref _ipCounter) % 250 + 1;
         var octet4 = Interlocked.Increment(ref _ipCounter) % 250 + 1;
         client.DefaultRequestHeaders.Add(TestClientIpStartupFilter.RemoteIpHeader, $"10.70.{octet3}.{octet4}");
@@ -584,10 +581,7 @@ public class AuthEndpointTests : IClassFixture<BookFlowAuthTestFactory>
     public async Task LoginRateLimiting_Allows5RequestsPerMinute_And6thReturns429TooManyRequests()
     {
         // Arrange: Use isolated client IP
-        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions
-        {
-            AllowAutoRedirect = false
-        });
+        var client = _factory.CreateDefaultClient(new TestCsrfClientHandler());
         var testIp = $"192.168.99.{Interlocked.Increment(ref _ipCounter) % 250 + 1}";
         client.DefaultRequestHeaders.Add(TestClientIpStartupFilter.RemoteIpHeader, testIp);
 
@@ -623,10 +617,7 @@ public class AuthEndpointTests : IClassFixture<BookFlowAuthTestFactory>
         Assert.Equal("Too Many Requests", problem.Title);
 
         // Assert: Different IP is NOT blocked
-        var otherClient = _factory.CreateClient(new WebApplicationFactoryClientOptions
-        {
-            AllowAutoRedirect = false
-        });
+        var otherClient = _factory.CreateDefaultClient(new TestCsrfClientHandler());
         otherClient.DefaultRequestHeaders.Add(TestClientIpStartupFilter.RemoteIpHeader, "10.99.88.77");
         var otherResponse = await otherClient.PostAsJsonAsync("/api/v1/auth/login", request);
         Assert.Equal(HttpStatusCode.Unauthorized, otherResponse.StatusCode);

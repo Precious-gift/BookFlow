@@ -6,6 +6,7 @@ namespace BookFlow.Api.Controllers;
 
 [ApiController]
 [DevelopmentOnly]
+[IgnoreAntiforgeryToken]
 [Route("api/v1/diagnostics-controller")]
 public class DiagnosticsController : ControllerBase
 {

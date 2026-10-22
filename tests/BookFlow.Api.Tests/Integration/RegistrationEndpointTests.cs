@@ -111,10 +111,7 @@ public class RegistrationEndpointTests : IClassFixture<BookFlowRelationalTestFac
 
     private HttpClient CreateClientWithUniqueIp()
     {
-        var client = _factory.CreateClient(new WebApplicationFactoryClientOptions
-        {
-            AllowAutoRedirect = false
-        });
+        var client = _factory.CreateDefaultClient(new TestCsrfClientHandler());
         var octet3 = Interlocked.Increment(ref _ipCounter) % 250 + 1;
         var octet4 = Interlocked.Increment(ref _ipCounter) % 250 + 1;
         client.DefaultRequestHeaders.Add(TestClientIpStartupFilter.RemoteIpHeader, $"10.50.{octet3}.{octet4}");
@@ -369,7 +366,7 @@ public class RegistrationEndpointTests : IClassFixture<BookFlowRelationalTestFac
     public async Task RegistrationEndpoint_IsProtectedByRegistrationRateLimitPolicy()
     {
         var clientIp = "192.168.200.77";
-        var rateLimitedClient = _factory.CreateClient();
+        var rateLimitedClient = _factory.CreateDefaultClient(new TestCsrfClientHandler());
         rateLimitedClient.DefaultRequestHeaders.Add(TestClientIpStartupFilter.RemoteIpHeader, clientIp);
 
         // Send 5 permitted requests from this IP
