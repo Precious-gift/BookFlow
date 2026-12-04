@@ -8,7 +8,7 @@ public class BookFlowDbContextFactory : IDesignTimeDbContextFactory<BookFlowDbCo
     public BookFlowDbContext CreateDbContext(string[] args)
     {
         var connectionString = Environment.GetEnvironmentVariable("ConnectionStrings__DefaultConnection")
-            ?? "Server=(localdb)\\mssqllocaldb;Database=BookFlowDb;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true";
+            ?? "Server=DESKTOP-JUREQM4\\SQLEXPRESS;Database=BookFlowDb;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true";
 
         var optionsBuilder = new DbContextOptionsBuilder<BookFlowDbContext>();
         optionsBuilder.UseSqlServer(connectionString);

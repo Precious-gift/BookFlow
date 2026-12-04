@@ -49,6 +49,7 @@ public class AuthService : IAuthService
         var existingUser = await _userManager.FindByEmailAsync(trimmedEmail);
         if (existingUser != null)
         {
+            _logger.LogWarning("Registration failed: Account with email {Email} already exists.", trimmedEmail);
             throw new ValidationException(new Dictionary<string, string[]>
             {
                 ["email"] = new[] { "An account with this email address already exists." }
@@ -131,6 +132,7 @@ public class AuthService : IAuthService
         var user = await _userManager.FindByEmailAsync(trimmedEmail);
         if (user == null)
         {
+            _logger.LogWarning("Authentication failed: User with email {Email} not found.", trimmedEmail);
             // Account-enumeration mitigation: do not reveal user existence
             throw new UnauthorizedException("Invalid email or password.");
         }
@@ -143,6 +145,9 @@ public class AuthService : IAuthService
 
         if (!result.Succeeded)
         {
+            _logger.LogWarning(
+                "Authentication failed for user {UserId} (Email: {Email}). Reason: IsLockedOut={IsLockedOut}, IsNotAllowed={IsNotAllowed}, RequiresTwoFactor={RequiresTwoFactor}",
+                user.Id, trimmedEmail, result.IsLockedOut, result.IsNotAllowed, result.RequiresTwoFactor);
             throw new UnauthorizedException("Invalid email or password.");
         }
 
@@ -229,6 +234,7 @@ public class AuthService : IAuthService
         var result = await _userManager.ChangePasswordAsync(user, request.CurrentPassword, request.NewPassword);
         if (!result.Succeeded)
         {
+            _logger.LogWarning("Password change failed for user {UserId}: current password was incorrect or new password did not meet complexity requirements.", user.Id);
             var errors = new Dictionary<string, List<string>>();
 
             foreach (var error in result.Errors)

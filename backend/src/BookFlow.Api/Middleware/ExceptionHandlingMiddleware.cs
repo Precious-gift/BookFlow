@@ -51,15 +51,34 @@ public class ExceptionHandlingMiddleware
 
         var traceId = Activity.Current?.Id ?? context.TraceIdentifier;
 
-        // Log the exception internally for diagnostics
-        _logger.LogError(
-            exception,
-            "Unhandled exception occurred while processing HTTP {Method} {Path}. TraceId: {TraceId}",
-            context.Request.Method,
-            context.Request.Path,
-            traceId);
-
         var (statusCode, problemDetails) = CreateProblemDetails(context, exception, traceId);
+
+        if (statusCode >= StatusCodes.Status500InternalServerError)
+        {
+            var diagnosticContext = context.RequestServices.GetService<Serilog.IDiagnosticContext>();
+            diagnosticContext?.SetException(exception);
+
+            // Log full exception details and stack trace for genuine server crashes / unhandled 500 errors
+            _logger.LogError(
+                exception,
+                "Unhandled exception occurred while processing HTTP {Method} {Path}. TraceId: {TraceId}",
+                context.Request.Method,
+                context.Request.Path,
+                traceId);
+        }
+        else
+        {
+            // Expected client error (4xx: 400, 401, 404, 409, 413)
+            // Log as a diagnostic warning without stack trace, and do not mark diagnosticContext with a server failure
+            _logger.LogWarning(
+                "Client error ({StatusCode} {Title}) occurred while processing HTTP {Method} {Path}: {Detail}. TraceId: {TraceId}",
+                statusCode,
+                problemDetails.Title ?? "Client Error",
+                context.Request.Method,
+                context.Request.Path,
+                problemDetails.Detail ?? exception.Message,
+                traceId);
+        }
 
         context.Response.Clear();
         context.Response.StatusCode = statusCode;

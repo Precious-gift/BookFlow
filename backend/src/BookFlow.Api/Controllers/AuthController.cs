@@ -1,4 +1,5 @@
 using BookFlow.Api.RateLimiting;
+using BookFlow.Api.Security;
 using BookFlow.Application.Interfaces;
 using BookFlow.Application.Models.Auth;
 using Microsoft.AspNetCore.Authorization;
@@ -53,8 +54,10 @@ public class AuthController : ControllerBase
 
     /// <summary>
     /// Terminates the current authenticated session and clears the session cookie.
+    /// Explicitly exempt from inactive-business mutation blocks per ADR-0004 §1.
     /// </summary>
     [HttpPost("logout")]
+    [AllowInactiveBusiness]
     [ProducesResponseType(StatusCodes.Status200OK)]
     public async Task<IActionResult> Logout()
     {
@@ -78,9 +81,11 @@ public class AuthController : ControllerBase
 
     /// <summary>
     /// Updates the authenticated user's password and refreshes their security stamp.
+    /// Explicitly exempt from inactive-business mutation blocks per ADR-0004 §1.
     /// </summary>
     [Authorize]
     [HttpPost("change-password")]
+    [AllowInactiveBusiness]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ValidationProblemDetails), StatusCodes.Status400BadRequest, "application/problem+json")]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized, "application/problem+json")]

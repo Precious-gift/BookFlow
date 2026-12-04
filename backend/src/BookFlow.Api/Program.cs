@@ -13,6 +13,7 @@ using BookFlow.Application.Interfaces;
 using BookFlow.Infrastructure.Identity;
 using BookFlow.Infrastructure.Persistence;
 using BookFlow.Infrastructure.Services;
+using Serilog;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Identity;
@@ -193,6 +194,12 @@ builder.Services.AddRateLimiter(rateLimiterOptions =>
     });
 });
 
+// Register Serilog
+var loggerConfig = new LoggerConfiguration();
+SerilogConfiguration.ConfigureLogger(loggerConfig, builder.Configuration, builder.Environment);
+Log.Logger = loggerConfig.CreateLogger();
+builder.Host.UseSerilog(Log.Logger, dispose: false);
+
 // Register Problem Details
 builder.Services.AddProblemDetails();
 
@@ -202,6 +209,35 @@ builder.Logging.AddSafeLogging();
 // Configure Origin / Referer Validation (ADR-0003 §3)
 builder.Services.Configure<OriginValidationOptions>(
     builder.Configuration.GetSection(OriginValidationOptions.SectionName));
+
+// Configure CORS Policy (ADR-0001, ADR-0003)
+var originValidationConfig = builder.Configuration
+    .GetSection(OriginValidationOptions.SectionName)
+    .Get<OriginValidationOptions>() ?? new OriginValidationOptions();
+var allowedOrigins = (originValidationConfig.AllowedOrigins ?? new List<string>())
+    .Where(o => !string.IsNullOrWhiteSpace(o))
+    .Select(o => o.TrimEnd('/'))
+    .Distinct(StringComparer.OrdinalIgnoreCase)
+    .ToArray();
+
+const string FrontendCorsPolicy = "FrontendOrigins";
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy(FrontendCorsPolicy, policy =>
+    {
+        policy.WithOrigins(allowedOrigins)
+              .AllowAnyMethod()
+              .AllowAnyHeader()
+              .AllowCredentials();
+    });
+    options.AddDefaultPolicy(policy =>
+    {
+        policy.WithOrigins(allowedOrigins)
+              .AllowAnyMethod()
+              .AllowAnyHeader()
+              .AllowCredentials();
+    });
+});
 
 // Configure Antiforgery / CSRF Protection (ADR-0003 §2, §5)
 builder.Services.AddAntiforgery(options =>
@@ -272,7 +308,7 @@ builder.Services.AddControllersWithViews(options =>
 
 // Database Persistence Configuration (EF Core with SQL Server)
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
-    ?? "Server=(localdb)\\mssqllocaldb;Database=BookFlowDb;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true";
+    ?? "Server=DESKTOP-JUREQM4\\SQLEXPRESS;Database=BookFlowDb;Trusted_Connection=True;TrustServerCertificate=True;MultipleActiveResultSets=true";
 
 builder.Services.AddDbContext<BookFlowDbContext>(options =>
 {
@@ -347,6 +383,15 @@ builder.Services.AddAuthorization();
 
 // Application Services
 builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddScoped<IAdminSeeder, AdminSeeder>();
+builder.Services.AddHostedService<AdminStartupProvisioningHostedService>();
+
+// Tenant Isolation Infrastructure (T-15)
+builder.Services.AddScoped<ITenantContext, TenantContext>();
+builder.Services.AddScoped<TenantActionFilter>();
+
+// Business Activation Enforcement (T-16)
+builder.Services.AddScoped<BusinessActivationFilter>();
 
 // OpenAPI / Swagger configuration for /api/v1/
 builder.Services.AddEndpointsApiExplorer();
@@ -362,19 +407,45 @@ builder.Services.AddSwaggerGen(options =>
 
 var app = builder.Build();
 
-// 1. Global Exception Handling Middleware (must be first in pipeline to catch all downstream exceptions)
-app.UseMiddleware<ExceptionHandlingMiddleware>();
+// 1. Environment LogContext isolation (ensures concurrent test hosts never cross-contaminate environment labels)
+app.Use(async (context, next) =>
+{
+    var hostEnv = context.RequestServices.GetService<IHostEnvironment>();
+    var envName = hostEnv?.EnvironmentName ?? "Development";
+    using (Serilog.Context.LogContext.PushProperty("Environment", envName))
+    {
+        await next();
+    }
+});
 
 // 2. Forwarded Headers Middleware (must run before rate limiting and logging so client IP is securely extracted)
 app.UseForwardedHeaders();
 
-// 3. Safe Logging Middleware
+// 3. Serilog HTTP Request Logging Middleware (captures status codes, durations, trace IDs, endpoints; wraps exception handling)
+app.UseSerilogRequestLogging(SerilogConfiguration.ConfigureRequestLogging);
+
+// 4. Global Exception Handling Middleware (catches and maps downstream exceptions to ProblemDetails before Serilog completes request logging)
+app.UseMiddleware<ExceptionHandlingMiddleware>();
+
+// 5. Safe Logging Middleware
 app.UseMiddleware<SafeLoggingMiddleware>();
 
-// 4. Request Payload Size Limit Middleware (enforces 1 MB limit for POST/PUT)
+// 6. Request Payload Size Limit Middleware (enforces 1 MB limit for POST/PUT)
 app.UseMiddleware<RequestPayloadSizeLimitMiddleware>();
 
-// 5. Rate Limiter Middleware (enforces in-memory rate limiting per client IP)
+// 7. HTTPS Redirection Middleware (enabled in non-development environments per ADR-0001 / ADR-0003)
+if (!app.Environment.IsDevelopment())
+{
+    app.UseHttpsRedirection();
+}
+
+// 8. Endpoint Routing Middleware
+app.UseRouting();
+
+// 9. CORS Middleware (ADR-0001, ADR-0003)
+app.UseCors(FrontendCorsPolicy);
+
+// 10. Rate Limiter Middleware (enforces in-memory rate limiting per client IP)
 app.UseRateLimiter();
 
 // 6. Status Code Pages for standard RFC 7807 responses on non-exception error statuses
@@ -459,18 +530,65 @@ if (app.Environment.IsDevelopment())
     {
         options.SwaggerEndpoint("/swagger/v1/swagger.json", "BookFlow API v1");
         options.RoutePrefix = "swagger";
+        options.HeadContent = "<script>fetch('/api/v1/auth/csrf', { method: 'GET', credentials: 'same-origin' });</script>";
+        options.UseRequestInterceptor(
+            "(request) => {" +
+            "  var getCookie = function(name) {" +
+            "    var cookies = document.cookie ? document.cookie.split(';') : [];" +
+            "    for (var i = 0; i < cookies.length; i++) {" +
+            "      var c = cookies[i].trim();" +
+            "      if (c.indexOf(name + '=') === 0) {" +
+            "        return decodeURIComponent(c.substring(name.length + 1));" +
+            "      }" +
+            "    }" +
+            "    return null;" +
+            "  };" +
+            "  var method = (request.method || 'GET').toUpperCase();" +
+            "  var isMutation = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';" +
+            "  var isCsrfEndpoint = (request.url || '').indexOf('/api/v1/auth/csrf') !== -1;" +
+            "  if (!isMutation || isCsrfEndpoint) {" +
+            "    return request;" +
+            "  }" +
+            "  var token = getCookie('XSRF-TOKEN');" +
+            "  if (token) {" +
+            "    request.headers = request.headers || {};" +
+            "    request.headers['X-XSRF-TOKEN'] = token;" +
+            "    return request;" +
+            "  }" +
+            "  return fetch('/api/v1/auth/csrf', { method: 'GET', credentials: 'same-origin' })" +
+            "    .then(function(response) {" +
+            "      if (!response.ok) {" +
+            "        throw new Error('CSRF bootstrap failed with HTTP ' + response.status);" +
+            "      }" +
+            "      var refreshedToken = getCookie('XSRF-TOKEN');" +
+            "      if (!refreshedToken) {" +
+            "        throw new Error('CSRF bootstrap succeeded but XSRF-TOKEN cookie was not found.');" +
+            "      }" +
+            "      request.headers = request.headers || {};" +
+            "      request.headers['X-XSRF-TOKEN'] = refreshedToken;" +
+            "      return request;" +
+            "    });" +
+            "}");
     });
 
     app.MapDiagnosticEndpoints();
 }
 
-app.UseHttpsRedirection();
-
 app.UseAuthentication();
 app.UseAuthorization();
 
+// Business Activation Check Middleware (T-16)
+app.UseBusinessActivation();
+
 app.MapControllers();
 
-app.Run();
+try
+{
+    app.Run();
+}
+finally
+{
+    Log.CloseAndFlush();
+}
 
 public partial class Program { }

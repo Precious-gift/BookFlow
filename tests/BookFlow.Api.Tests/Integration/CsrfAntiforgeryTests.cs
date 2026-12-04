@@ -19,13 +19,16 @@ public class CsrfAntiforgeryTests : IClassFixture<BookFlowAuthTestFactory>
         _factory = factory;
     }
 
+    private static int _ipCounter = 1;
+
     private HttpClient CreateRawClient()
     {
         var client = _factory.CreateClient(new WebApplicationFactoryClientOptions
         {
             AllowAutoRedirect = false
         });
-        client.DefaultRequestHeaders.Add(TestClientIpStartupFilter.RemoteIpHeader, "192.168.10.50");
+        var octet = Interlocked.Increment(ref _ipCounter) % 250 + 1;
+        client.DefaultRequestHeaders.Add(TestClientIpStartupFilter.RemoteIpHeader, $"192.168.10.{octet}");
         return client;
     }
 
@@ -241,6 +244,58 @@ public class CsrfAntiforgeryTests : IClassFixture<BookFlowAuthTestFactory>
 
         // Assert: Request passed Origin and Antiforgery checks!
         // It reaches AuthController.Login, which returns 401 Unauthorized because user does not exist.
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task UnsafeRequest_WithDevelopmentHttpsSwaggerOrigin_PassesOriginCheck()
+    {
+        // Arrange: obtain legitimate token and cookie
+        var client = CreateRawClient();
+        var csrfResponse = await client.GetAsync("/api/v1/auth/csrf");
+        var (afCookie, xsrfToken) = ExtractCookies(csrfResponse);
+
+        Assert.NotNull(afCookie);
+        Assert.NotNull(xsrfToken);
+
+        var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/auth/login")
+        {
+            Content = JsonContent.Create(new { email = "nonexistent@example.com", password = "Password123!" })
+        };
+        request.Headers.Add("Origin", "https://localhost:7293");
+        request.Headers.Add("Cookie", $"{afCookie}; XSRF-TOKEN={xsrfToken}");
+        request.Headers.Add("X-XSRF-TOKEN", xsrfToken);
+
+        // Act
+        var response = await client.SendAsync(request);
+
+        // Assert: Passes Origin check (not 403 Forbidden) and reaches AuthController (401 Unauthorized)
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task UnsafeRequest_WithDevelopmentHttpSwaggerOrigin_PassesOriginCheck()
+    {
+        // Arrange: obtain legitimate token and cookie
+        var client = CreateRawClient();
+        var csrfResponse = await client.GetAsync("/api/v1/auth/csrf");
+        var (afCookie, xsrfToken) = ExtractCookies(csrfResponse);
+
+        Assert.NotNull(afCookie);
+        Assert.NotNull(xsrfToken);
+
+        var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/auth/login")
+        {
+            Content = JsonContent.Create(new { email = "nonexistent@example.com", password = "Password123!" })
+        };
+        request.Headers.Add("Origin", "http://localhost:5079");
+        request.Headers.Add("Cookie", $"{afCookie}; XSRF-TOKEN={xsrfToken}");
+        request.Headers.Add("X-XSRF-TOKEN", xsrfToken);
+
+        // Act
+        var response = await client.SendAsync(request);
+
+        // Assert: Passes Origin check (not 403 Forbidden) and reaches AuthController (401 Unauthorized)
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 }

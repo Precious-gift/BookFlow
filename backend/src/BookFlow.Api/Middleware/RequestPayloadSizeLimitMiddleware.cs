@@ -37,7 +37,8 @@ public class RequestPayloadSizeLimitMiddleware
         var method = context.Request.Method;
         var isMutatingMethod = HttpMethods.IsPost(method) ||
                                HttpMethods.IsPut(method) ||
-                               HttpMethods.IsPatch(method);
+                               HttpMethods.IsPatch(method) ||
+                               HttpMethods.IsDelete(method);
 
         if (isMutatingMethod)
         {
@@ -62,9 +63,10 @@ public class RequestPayloadSizeLimitMiddleware
                 maxRequestBodySizeFeature.MaxRequestBodySize = MaxPayloadSizeBytes;
             }
 
-            // Wrap stream to guard against chunked or unadvertised streaming payloads exceeding 1 MB
+            // Enable buffering so mutating request bodies can be rewound and inspected safely (e.g. for forbidden parameter checks)
             if (context.Request.Body != null && context.Request.Body.CanRead)
             {
+                context.Request.EnableBuffering();
                 context.Request.Body = new MaxPayloadSizeStream(context.Request.Body, MaxPayloadSizeBytes);
             }
         }

@@ -25,6 +25,11 @@ public static class DiagnosticsEndpoints
             throw new ConflictException("The requested time slot is no longer available. Please select another time.");
         });
 
+        group.MapGet("/unauthorized", () =>
+        {
+            throw new UnauthorizedException("Invalid email or password.");
+        });
+
         group.MapGet("/validation-exception", () =>
         {
             throw new ValidationException(new Dictionary<string, string[]>
