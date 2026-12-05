@@ -383,6 +383,7 @@ builder.Services.AddAuthorization();
 
 // Application Services
 builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddScoped<IBusinessProfileService, BusinessProfileService>();
 builder.Services.AddScoped<IAdminSeeder, AdminSeeder>();
 builder.Services.AddHostedService<AdminStartupProvisioningHostedService>();
 

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { LoginForm } from '@/components/auth/login-form';
 import { roleDestination, useCurrentUser } from '@/lib/auth';
@@ -9,6 +9,17 @@ import { ApiClientError } from '@/lib/api-client';
 export default function LoginPage() {
   const router = useRouter();
   const currentUser = useCurrentUser();
+  const [passwordChanged, setPasswordChanged] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('passwordChanged') === '1') {
+      window.history.replaceState({}, '', '/login');
+      const frame = window.requestAnimationFrame(() => setPasswordChanged(true));
+      return () => window.cancelAnimationFrame(frame);
+    }
+  }, []);
 
   useEffect(() => {
     if (!currentUser.data) return;
@@ -39,6 +50,12 @@ export default function LoginPage() {
 
   return (
     <div className="w-full max-w-md">
+      {passwordChanged && (
+        <div role="status" className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+          <p className="font-semibold">Password updated successfully</p>
+          <p className="mt-0.5">Please sign in with your new password.</p>
+        </div>
+      )}
       <LoginForm
         initialError={
           failedLookup ? 'We could not verify your current session. Please sign in again.' : undefined

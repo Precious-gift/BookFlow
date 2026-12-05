@@ -202,13 +202,36 @@ The following endpoints are protected and require the Owner authorization role, 
 - Changing a password updates the Identity security stamp. The configured validation interval for the security stamp dictates how quickly secondary active sessions are revoked.
 
 ### 3.3 Business Profile (FR-04, FR-31)
-- **`GET /api/v1/business-profile`:** Returns business `name`, `slug`, `timeZoneId`, `currencyCode`, `currencySymbol`, `bio`, `logoUrl`.
-- **`PUT /api/v1/business-profile`:** Updates the profile.
+- **`GET /api/v1/business-profile`:** Returns the authenticated Owner's business profile. The response includes `name`, `slug`, `timeZoneId`, `currencyCode`, `currencySymbol`, `bio`, `logoUrl`, `category`, `address`, `phone`, and business contact `email`. The four contact fields are nullable and return `null` when they have not been configured. The business contact `email` is independent of the Owner's `ApplicationUser.Email` authentication address.
+- **`PUT /api/v1/business-profile`:** Updates the profile. The original T-17 fields remain required where applicable; the four contact fields are optional and nullable.
   - `name`: Max 100 characters *(Proposed constraint; requires schema alignment)*.
   - `slug`: Max 100 characters. Permitted characters: lowercase ASCII letters (`a-z`), digits (`0-9`), and hyphens (`-`). A single hyphen may separate alphanumeric segments. Leading, trailing, and consecutive hyphens are prohibited. Must be globally unique (`409 Conflict` if taken) *(Proposed constraint; requires schema alignment)*.
   - `bio`: Optional, Max 2000 characters.
+  - `category`: Optional, nullable, Max 100 characters. Surrounding whitespace is trimmed; an empty or whitespace-only value clears the field.
+  - `address`: Optional, nullable, Max 500 characters. Surrounding whitespace is trimmed; an empty or whitespace-only value clears the field.
+  - `phone`: Optional, nullable, Max 32 characters. The implementation accepts international formatting with an optional leading `+`, digits, whitespace, and common separators (`.`, `-`, `(`, `)`). A supplied value must contain 7–15 digits; country-specific formats and verification are not required. An empty or whitespace-only value clears the field.
+  - `email`: Optional, nullable, Max 256 characters. A supplied value must be a valid business contact email address. Surrounding whitespace is trimmed; an empty or whitespace-only value clears the field. Updating it never changes the Owner's authentication email, username, password, or Identity confirmation state.
   - `currencyCode` and `currencySymbol` must be updated atomically together.
   - `timeZoneId`: Must be a valid IANA time zone identifier (validated by the application layer). Modifying it alters future availability calculations but does not shift existing UTC `Appointment` bounds.
+  - **Compatibility semantics for newly added contact fields:** an omitted `category`, `address`, `phone`, or `email` property preserves its existing value, which keeps older T-17 clients safe. Explicit `null`, an empty string, or a whitespace-only value clears the field. A valid supplied value updates it. Invalid supplied values return `400 Bad Request` and no profile fields are changed.
+  - **Example response (200 OK):**
+    ```json
+    {
+      "name": "Urban Edge Barbershop",
+      "slug": "urban-edge-barbershop",
+      "timeZoneId": "Africa/Lagos",
+      "currencyCode": "NGN",
+      "currencySymbol": "₦",
+      "bio": "Professional grooming services.",
+      "logoUrl": null,
+      "category": "Barbershop",
+      "address": "123 Example Street",
+      "phone": "+2348012345678",
+      "email": "contact@example.com"
+    }
+    ```
+  - **Example request (PUT):** Uses the same property names as the response. `category`, `address`, `phone`, and `email` may be omitted for backward compatibility or supplied as `null` to clear them.
+  - **Status codes:** `200 OK` for a successful read/update, `400 Bad Request` for validation or prohibited client-supplied tenant properties, `401 Unauthorized` when unauthenticated, `403 Forbidden` for non-Owner or inactive-business mutations, `404 Not Found` when the authenticated Owner's business cannot be resolved, and `409 Conflict` for a duplicate slug.
 
 ### 3.4 Service Management (FR-05, FR-06, FR-07, FR-08)
 - **`GET /api/v1/services`:** Returns all active and inactive services.

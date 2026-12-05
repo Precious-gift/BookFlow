@@ -10,6 +10,12 @@ public class Business
     public string TimeZoneId { get; set; } = string.Empty;
     public string CurrencyCode { get; set; } = string.Empty;
     public string CurrencySymbol { get; set; } = string.Empty;
+    public string? Bio { get; set; }
+    public string? LogoUrl { get; set; }
+    public string? Category { get; set; }
+    public string? Address { get; set; }
+    public string? Phone { get; set; }
+    public string? Email { get; set; }
     public byte[] RowVersion { get; set; } = Array.Empty<byte>();
 
     // Navigation properties

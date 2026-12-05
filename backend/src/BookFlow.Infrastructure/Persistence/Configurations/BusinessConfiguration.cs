@@ -46,6 +46,30 @@ public class BusinessConfiguration : IEntityTypeConfiguration<Business>
             .HasMaxLength(5)
             .IsRequired();
 
+        builder.Property(b => b.Bio)
+            .HasMaxLength(2000)
+            .IsRequired(false);
+
+        builder.Property(b => b.LogoUrl)
+            .HasMaxLength(2048)
+            .IsRequired(false);
+
+        builder.Property(b => b.Category)
+            .HasMaxLength(100)
+            .IsRequired(false);
+
+        builder.Property(b => b.Address)
+            .HasMaxLength(500)
+            .IsRequired(false);
+
+        builder.Property(b => b.Phone)
+            .HasMaxLength(32)
+            .IsRequired(false);
+
+        builder.Property(b => b.Email)
+            .HasMaxLength(256)
+            .IsRequired(false);
+
         builder.Property(b => b.RowVersion)
             .IsRowVersion();
 

@@ -133,6 +133,36 @@ public class ModelValidationTests
         Assert.False(currencySymbolProp.IsNullable);
         Assert.Equal(5, currencySymbolProp.GetMaxLength());
 
+        var bioProp = entity.FindProperty(nameof(Business.Bio));
+        Assert.NotNull(bioProp);
+        Assert.True(bioProp.IsNullable);
+        Assert.Equal(2000, bioProp.GetMaxLength());
+
+        var logoUrlProp = entity.FindProperty(nameof(Business.LogoUrl));
+        Assert.NotNull(logoUrlProp);
+        Assert.True(logoUrlProp.IsNullable);
+        Assert.Equal(2048, logoUrlProp.GetMaxLength());
+
+        var categoryProp = entity.FindProperty(nameof(Business.Category));
+        Assert.NotNull(categoryProp);
+        Assert.True(categoryProp.IsNullable);
+        Assert.Equal(100, categoryProp.GetMaxLength());
+
+        var addressProp = entity.FindProperty(nameof(Business.Address));
+        Assert.NotNull(addressProp);
+        Assert.True(addressProp.IsNullable);
+        Assert.Equal(500, addressProp.GetMaxLength());
+
+        var phoneProp = entity.FindProperty(nameof(Business.Phone));
+        Assert.NotNull(phoneProp);
+        Assert.True(phoneProp.IsNullable);
+        Assert.Equal(32, phoneProp.GetMaxLength());
+
+        var businessEmailProp = entity.FindProperty(nameof(Business.Email));
+        Assert.NotNull(businessEmailProp);
+        Assert.True(businessEmailProp.IsNullable);
+        Assert.Equal(256, businessEmailProp.GetMaxLength());
+
         var rowVersionProp = entity.FindProperty(nameof(Business.RowVersion));
         Assert.NotNull(rowVersionProp);
         Assert.True(rowVersionProp.IsConcurrencyToken);
