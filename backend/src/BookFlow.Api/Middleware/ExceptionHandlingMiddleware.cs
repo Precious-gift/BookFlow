@@ -132,7 +132,7 @@ public class ExceptionHandlingMiddleware
                 var problem = new ProblemDetails
                 {
                     Type = "urn:bookflow:booking:conflict",
-                    Title = "Conflict",
+                    Title = conflictEx is BookingSlotUnavailableException ? "Time slot unavailable" : "Conflict",
                     Status = StatusCodes.Status409Conflict,
                     Detail = conflictEx.Message,
                     Instance = context.Request.Path

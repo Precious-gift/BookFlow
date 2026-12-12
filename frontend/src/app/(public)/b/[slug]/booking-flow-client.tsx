@@ -1,226 +1,279 @@
 'use client';
 
-import React, { useState } from 'react';
-import {
-  Card,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-  CardContent,
-  CardFooter,
-} from '@/components/ui/card';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
-import { InputField } from '@/components/ui/input-field';
-import { TimeChip } from '@/components/ui/time-chip';
-import { StatusBadge } from '@/components/ui/status-badge';
+import { BookingBrand, BookingProgress } from '@/components/public-booking/booking-brand';
+import { AvailabilityCalendar } from '@/components/public-booking/calendar';
+import { TimeSlots } from '@/components/public-booking/time-slots';
+import { CustomerInfoForm } from '@/components/public-booking/customer-info-form';
+import { api, ApiClientError } from '@/lib/api-client';
+import { ensureCsrfToken } from '@/lib/csrf';
+import { customerInfoSchema } from '@/lib/validations/customer-info';
+import { localMinute } from '@/lib/availability-time';
+import { BookingReviewStep } from '@/components/public-booking/booking-review-step';
+import { BookingConfirmationStep } from '@/components/public-booking/booking-confirmation-step';
+import { formatServicePrice } from '@/lib/services';
+import { availabilityQuery, businessToday, catalogQuery, dateLabel, durationLabel, labelSlots,
+  monthRange, profileQuery, slotKey, type BookingReceipt, type Slot } from '@/lib/public-booking';
+import type { CustomerInfo } from '@/lib/validations/customer-info';
+import './booking.css';
+
+type BookingRequest = { serviceId: string; startTimeUtc: string; customerName: string; customerPhone: string; customerPhoneRegion?: string; customerEmail?: string };
+
+type Selection = { serviceId: string | null; month: string | null; date: string | null; slot: Slot | null };
+const emptySelection: Selection = { serviceId: null, month: null, date: null, slot: null };
+const serviceLost = 'That service is no longer available. Please choose another service.';
+const slotLost = 'Your selected time is no longer available. Please choose another time.';
+
+function Feedback({ message, retry }: { message: string; retry?: () => void }) {
+  return <div className="feedback" role={retry ? 'alert' : 'status'}>
+    <p>{message}</p>{retry && <Button variant="secondary" onClick={retry}>Try again</Button>}
+  </div>;
+}
 
 export default function BookingFlowClient({ slug }: { slug: string }) {
-  const [selectedSlot, setSelectedSlot] = useState<string>('10:00');
-  const [selectedService, setSelectedService] = useState<string>('srv-1');
-  const [fullName, setFullName] = useState<string>('');
-  const [phone, setPhone] = useState<string>('');
-  const [email, setEmail] = useState<string>('');
-  const [formSubmitted, setFormSubmitted] = useState<boolean>(false);
+  return <BookingSession key={slug} slug={slug} />;
+}
 
-  const availableSlots = [
-    { time: '09:00', period: 'AM' },
-    { time: '09:45', period: 'AM' },
-    { time: '10:30', period: 'AM' },
-    { time: '11:15', period: 'AM' },
-    { time: '01:00', period: 'PM' },
-    { time: '01:45', period: 'PM' },
-    { time: '02:30', period: 'PM' },
-    { time: '03:15', period: 'PM' },
-  ];
+function BookingSession({ slug }: { slug: string }) {
+  const client = useQueryClient();
+  const profile = useQuery({ ...profileQuery(slug), enabled: !!slug });
+  const business = profile.data;
+  const catalog = useQuery({ ...catalogQuery(slug), enabled: !!business && profile.isSuccess });
+  const [step, setStep] = useState<1 | 2 | 3 | 4 | 5>(1);
+  const [selection, setSelection] = useState(emptySelection);
+  const [customer, setCustomer] = useState<CustomerInfo>({ fullName: '', phone: '', phoneRegion: '', email: '' });
+  const [notice, setNotice] = useState('');
+  const [receipt, setReceipt] = useState<BookingReceipt | null>(null);
+  const [uncertain, setUncertain] = useState(false);
+  const [checkingResources, setCheckingResources] = useState(false);
+  const [retryAt, setRetryAt] = useState(0);
+  const submitting = useRef(false);
+  const [now, setNow] = useState(() => new Date());
+  const heading = useRef<HTMLHeadingElement>(null);
+  const summary = useRef<HTMLDivElement>(null);
+  const lastStep = useRef(step);
+  const service = catalog.data?.find(item => item.id === selection.serviceId);
+  const today = business && businessToday(business.timeZoneId, now);
+  const month = today && (selection.month && selection.month >= today.slice(0, 7) ? selection.month : today.slice(0, 7));
+  const range = month && today ? monthRange(month, today) : null;
+  const picking = !!(step === 2 && profile.isSuccess && catalog.isSuccess && service && range);
+  const availability = useQuery({ ...availabilityQuery(slug, service?.id ?? '', range?.startDate ?? '', range?.endDate ?? ''),
+    enabled: picking });
+  const sameZone = business?.timeZoneId === availability.data?.timeZoneId;
+  const days = useMemo(() => availability.data?.days.map(day => ({
+    ...day, slots: day.slots.filter(slot => Date.parse(slot.startTimeUtc) >= now.getTime()),
+  })), [availability.data, now]);
+  const day = days?.find(item => item.date === selection.date && item.slots.length);
+  const validSlot = day?.slots.find(slot => selection.slot && slotKey(slot) === slotKey(selection.slot));
+  const ready = picking && sameZone && availability.isSuccess && !availability.isFetching;
+  const labels = ready && business && day ? labelSlots(day.slots, business.timeZoneId) : [];
+  const interval = validSlot && labels.find(item => slotKey(item.slot) === slotKey(validSlot));
+  const missingBusiness = [profile.error, catalog.error].some(error => error instanceof ApiClientError && error.status === 404);
+  const mutation = useMutation({
+    retry: false,
+    mutationFn: async (request: BookingRequest) => {
+      if (!await ensureCsrfToken()) throw new Error('csrf');
+      return api.post<BookingReceipt>('/api/v1/public/b/' + encodeURIComponent(slug) + '/bookings', request);
+    },
+    onSuccess: result => { setReceipt(result); setStep(5); setNotice(''); },
+    onError: error => {
+      if (error instanceof ApiClientError && error.status === 409) {
+        setSelection(current => ({ ...current, slot: null }));
+        setNotice('That time is no longer available. Please choose another time.');
+        setStep(2);
+        void client.invalidateQueries({ queryKey: ['public-booking', slug, 'availability', selection.serviceId] });
+      } else if (error instanceof ApiClientError && error.status === 400) {
+        const errors = error.problemDetails?.errors;
+        const fields = Object.keys(errors ?? {}).map(key => key.toLowerCase());
+        setNotice(Object.values(errors ?? {}).flat().join(' ') || 'Please check your booking details and try again.');
+        if (fields.some(key => key.includes('customer'))) setStep(3);
+        else if (fields.some(key => key.includes('service'))) {
+          setSelection(emptySelection); setStep(1); setCheckingResources(true);
+          void client.invalidateQueries({ queryKey: catalogQuery(slug).queryKey }).then(() => setCheckingResources(false));
+        }
+        else if (fields.some(key => key.includes('starttime'))) { setSelection(current => ({ ...current, slot: null })); setStep(2); }
+      } else if (error instanceof ApiClientError && error.status === 404) {
+        setSelection(emptySelection); setStep(1); setNotice(serviceLost); setCheckingResources(true);
+        void Promise.all([client.invalidateQueries({ queryKey: catalogQuery(slug).queryKey }),
+          client.invalidateQueries({ queryKey: profileQuery(slug).queryKey })]).then(() => setCheckingResources(false));
+      } else if (error instanceof ApiClientError && error.status === 429) {
+        const header = error.response.headers.get('Retry-After');
+        const seconds = header && /^\d+$/.test(header) ? Number(header) : 0;
+        const until = seconds ? Date.now() + seconds * 1000 : header ? Date.parse(header) : 0;
+        if (until > Date.now()) { setRetryAt(until); window.setTimeout(() => setRetryAt(0), Math.min(until - Date.now(), 2147483647)); }
+        setNotice(until > Date.now() ? 'Too many requests. Please wait until ' + new Date(until).toLocaleTimeString() + ' before trying again.' : 'Too many requests. Please wait before trying again.');
+      } else if (error instanceof Error && error.message === 'csrf') {
+        setNotice('Unable to prepare a secure request. Please try again.');
+      } else {
+        setUncertain(true);
+        setNotice('We could not confirm whether your booking was created. Please contact the business before making another booking.');
+      }
+    },
+    onSettled: (result) => { if (!result) submitting.current = false; },
+  });
+  const confirm = () => {
+    // This callback runs only on a user action; it must check the current time.
+    // eslint-disable-next-line react-hooks/purity
+    if (submitting.current || receipt || uncertain || retryAt > Date.now()) return;
+    // eslint-disable-next-line react-hooks/purity
+    if (!service || !selection.slot || !selection.date || !business || localMinute(selection.slot.startTimeUtc, business.timeZoneId).slice(0, 10) !== selection.date || Date.parse(selection.slot.startTimeUtc) <= Date.now() || !customerInfoSchema.safeParse(customer).success) {
+      setNotice('Your booking details need to be checked before confirming.'); return;
+    }
+    submitting.current = true;
+    mutation.mutate({ serviceId: service.id, startTimeUtc: selection.slot.startTimeUtc,
+      customerName: customer.fullName, customerPhone: customer.phone,
+      ...(customer.phoneRegion ? { customerPhoneRegion: customer.phoneRegion } : {}),
+      ...(customer.email.trim() ? { customerEmail: customer.email.trim() } : {}) });
+  };
 
-  return (
-    <div className="space-y-6">
-      {/* Business Header Card */}
-      <Card className="border-border">
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
-            <div className="h-14 w-14 rounded-xl bg-primary text-white flex items-center justify-center text-xl font-bold shadow-sm select-none">
-              {slug.substring(0, 2).toUpperCase()}
+
+  if (!receipt && selection.serviceId && (missingBusiness || (catalog.isSuccess && !service))) {
+    setSelection(emptySelection);
+    setStep(1);
+    setNotice(serviceLost);
+  }
+  if (ready && selection.date && (!day || (selection.slot && !validSlot))) {
+    setNotice(selection.slot ? slotLost : 'That date has no available times. Please choose another date.');
+    setSelection({ ...selection, date: day?.date ?? null, slot: null });
+  }
+
+  useEffect(() => {
+    if (lastStep.current !== step) heading.current?.focus();
+    lastStep.current = step;
+  }, [step]);
+
+  // Refresh the civil date on return and as soon as a known start expires.
+  // The midnight check uses the business clock across DST boundaries.
+  useEffect(() => {
+    if (!picking || !business || !today) return;
+    const tick = () => setNow(new Date());
+    const visible = () => { if (document.visibilityState === 'visible') tick(); };
+    window.addEventListener('focus', tick);
+    document.addEventListener('visibilitychange', visible);
+    let low = now.getTime();
+    let high = low + 36 * 3600000;
+    while (high - low > 1000) {
+      const mid = Math.floor((low + high) / 2);
+      if (businessToday(business.timeZoneId, new Date(mid)) === today) low = mid;
+      else high = mid;
+    }
+    const firstStart = days?.find(item => item.date === today)?.slots[0]?.startTimeUtc;
+    const boundary = Math.min(high, firstStart ? Date.parse(firstStart) + 1 : high);
+    const timer = window.setTimeout(tick, Math.max(1, boundary - Date.now()));
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('focus', tick);
+      document.removeEventListener('visibilitychange', visible);
+    };
+  }, [picking, now, today, business, days]);
+
+  useEffect(() => {
+    const error = availability.error;
+    if (!picking || !(error instanceof ApiClientError)) return;
+    const inactive = error.status === 400 && !!error.problemDetails?.errors?.serviceId;
+    if (!inactive && error.status !== 404) return;
+    // A 404 can mean either resource disappeared. Recheck both public reads.
+    let current = true;
+    void client.invalidateQueries({ queryKey: catalogQuery(slug).queryKey }).then(() => {
+      if (current && inactive) {
+        setSelection(emptySelection);
+        setNotice(serviceLost);
+        setStep(1);
+      }
+    });
+    if (error.status === 404) void client.invalidateQueries({ queryKey: profileQuery(slug).queryKey });
+    return () => { current = false; };
+  }, [availability.error, picking, client, slug]);
+
+  const chooseDate = (date: string) => {
+    setNow(new Date());
+    if (selection.date === date) return;
+    setNotice('');
+    setSelection({ ...selection, date, slot: null });
+  };
+  const go = (next: 1 | 2 | 3 | 4) => { setNow(new Date()); setStep(next); setNotice(''); };
+  const price = (value: number | string) => formatServicePrice(value, business!.currencyCode, business!.currencySymbol);
+
+  if (missingBusiness || !slug) return <main className="booking shell"><h1>Booking page unavailable</h1>
+    <p>This business is unavailable for online booking.</p></main>;
+  if (profile.isError || !business) return <main className="booking shell"><h1>Book an appointment</h1>
+    <Feedback message={profile.isError ? 'Unable to load this booking page.' : 'Loading business profile…'}
+      retry={profile.isError ? () => void profile.refetch() : undefined} /></main>;
+
+  return <div className="booking">
+    <BookingBrand profile={business} />
+    <main className="shell">
+      {business.bio && <p className="bio">{business.bio}</p>}
+      <BookingProgress step={step} />
+      {notice && step !== 5 && <p role="status" className="feedback">{notice}</p>}
+      {step !== 5 && <h2 ref={heading} tabIndex={-1}>{step === 1 ? 'Choose a Service' : step === 2 ? 'Choose a Date & Time' : step === 3 ? 'Your Information' : 'Review your booking'}</h2>}
+      {checkingResources ? <Feedback message="Checking booking availability…" /> : catalog.isError ? <Feedback message="Unable to load services." retry={() => void catalog.refetch()} /> :
+        !catalog.data ? <Feedback message="Loading services…" /> :
+        step === 1 ? <>
+          {catalog.data.length ? <fieldset className="service-list">
+            <legend className="muted">Select the service you’d like to book.</legend>
+            {catalog.data.map(item => <label className="service" key={item.id}>
+              <input type="radio" name="service" value={item.id} checked={selection.serviceId === item.id}
+                onChange={() => { setSelection({ ...emptySelection, serviceId: item.id }); setNotice(''); }} />
+              <span><strong>{item.name}</strong><small>{durationLabel(item.durationMinutes)}</small></span>
+              <b>{price(item.price)}</b>
+            </label>)}
+          </fieldset> : <Feedback message="No services are currently available for booking." />}
+          <div className="actionbar"><div><small>Selected service</small><strong>{service?.name ?? 'Choose a service to continue'}</strong></div>
+            <Button disabled={!service} onClick={() => go(2)}>Continue to Date &amp; Time <span aria-hidden="true">→</span></Button>
+          </div>
+        </> : service && step === 2 ? <>
+          <div className="context"><div><small>Selected service</small><strong>{service.name}</strong>
+            <p>{durationLabel(service.durationMinutes)} · {price(service.price)}</p></div>
+            <Button variant="secondary" onClick={() => go(1)}>Change service</Button></div>
+          {!today || !month || (availability.isSuccess && !sameZone) ?
+            <Feedback message="The business timezone could not be verified. Appointment times are unavailable."
+              retry={() => { void profile.refetch(); if (picking) void availability.refetch(); }} /> :
+            <div className="picker">
+              <AvailabilityCalendar month={month} today={today} zone={business.timeZoneId} days={ready ? days : undefined}
+                loading={availability.isFetching} selectedDate={selection.date} onDate={chooseDate}
+                onMonth={next => { setNow(new Date()); if (next !== month) { setSelection({ ...selection, month: next, date: null, slot: null }); setNotice(''); } }} />
+              {availability.isError ? <Feedback message="Unable to load availability." retry={() => { setNow(new Date()); void availability.refetch(); }} /> :
+                !ready ? <Feedback message="Checking available dates…" /> :
+                !days?.some(item => item.slots.length) ? <Feedback message="No times are available this month. Choose another month." /> :
+                <TimeSlots date={day?.date ?? null} labels={labels} selected={validSlot ?? null} zone={business.timeZoneId}
+                  onSelect={slot => { setNow(new Date()); setNotice(''); setSelection({ ...selection, slot }); }} />}
+            </div>}
+          <div className="actionbar">
+            <div ref={summary} tabIndex={-1} role="region" aria-label="Appointment summary">
+              <small>Appointment summary</small><strong>{service.name}</strong>
+              <p>{durationLabel(service.durationMinutes)} · {price(service.price)}</p>
+              {day && ready && <p>{dateLabel(day.date)}{interval && ' · ' + interval.start + ' – ' + interval.end}</p>}
+              {interval && <p>{business.timeZoneId} · Availability can change until you book.</p>}
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-xl sm:text-2xl font-bold text-text-primary capitalize tracking-tight">
-                  {slug.replace(/-/g, ' ')}
-                </h1>
-                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 border border-emerald-200">
-                  Verified Solo Operator
-                </span>
-              </div>
-              <p className="text-xs text-text-secondary mt-0.5">
-                Direct Booking Portal • bookflow.me/b/{slug}
-              </p>
-            </div>
+            <div className="actions"><Button variant="ghost" onClick={() => go(1)}>← Back to Service</Button>
+              <Button disabled={!ready || !interval} onClick={() => {
+                const instant = new Date();
+                setNow(instant);
+                if (validSlot && ready && Date.parse(validSlot.startTimeUtc) >= instant.getTime()) go(3);
+              }}>Continue to Customer Information <span aria-hidden="true">→</span></Button></div>
           </div>
-          <StatusBadge status="Pending" label="Direct Guest Flow" size="md" />
-        </div>
-      </Card>
-
-      {/* Accountless Booking Stepper Preview */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        {/* Step 1: Select Service */}
-        <Card className="flex flex-col justify-between">
-          <div>
-            <CardHeader>
-              <div>
-                <span className="text-[11px] font-semibold text-primary uppercase tracking-wider">
-                  Step 1
-                </span>
-                <CardTitle className="text-base mt-1">Select Service</CardTitle>
-                <CardDescription>Choose from available services</CardDescription>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <div
-                onClick={() => setSelectedService('srv-1')}
-                className={`p-3.5 rounded-lg border transition-all cursor-pointer select-none min-h-[44px] ${
-                  selectedService === 'srv-1'
-                    ? 'border-primary bg-primary-subtle text-primary font-medium'
-                    : 'border-border bg-surface hover:border-border-hover'
-                }`}
-              >
-                <div className="flex justify-between items-center">
-                  <span className="font-semibold text-sm text-text-primary">Executive Precision Cut</span>
-                  <span className="font-bold text-text-primary">$45</span>
-                </div>
-                <div className="text-xs text-text-secondary mt-1">45 mins • Hair & Beard styling</div>
-              </div>
-
-              <div
-                onClick={() => setSelectedService('srv-2')}
-                className={`p-3.5 rounded-lg border transition-all cursor-pointer select-none min-h-[44px] ${
-                  selectedService === 'srv-2'
-                    ? 'border-primary bg-primary-subtle text-primary font-medium'
-                    : 'border-border bg-surface hover:border-border-hover'
-                }`}
-              >
-                <div className="flex justify-between items-center">
-                  <span className="font-semibold text-sm text-text-primary">Express Beard Sculpt</span>
-                  <span className="font-bold text-text-primary">$25</span>
-                </div>
-                <div className="text-xs text-text-secondary mt-1">30 mins • Hot towel & razor outline</div>
-              </div>
-            </CardContent>
-          </div>
-        </Card>
-
-        {/* Step 2: Select Date & Available Time Slot */}
-        <Card className="flex flex-col justify-between">
-          <div>
-            <CardHeader>
-              <div>
-                <span className="text-[11px] font-semibold text-primary uppercase tracking-wider">
-                  Step 2
-                </span>
-                <CardTitle className="text-base mt-1">Select Time Slot</CardTitle>
-                <CardDescription>Touch targets &gt;= 44px</CardDescription>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <div className="text-xs font-medium text-text-secondary mb-2">
-                Available Today (Oct 12)
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                {availableSlots.map((slot) => (
-                  <TimeChip
-                    key={slot.time}
-                    time={slot.time}
-                    period={slot.period}
-                    selected={selectedSlot === slot.time}
-                    onClick={() => setSelectedSlot(slot.time)}
-                    className="w-full"
-                  />
-                ))}
-              </div>
-            </CardContent>
-          </div>
-        </Card>
-
-        {/* Step 3: Strictly 3 Guest Details Fields (§11) */}
-        <Card className="flex flex-col justify-between">
-          <div>
-            <CardHeader>
-              <div>
-                <span className="text-[11px] font-semibold text-primary uppercase tracking-wider">
-                  Step 3
-                </span>
-                <CardTitle className="text-base mt-1">Guest Details</CardTitle>
-                <CardDescription>Strictly 3 fields • Zero signup</CardDescription>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              <InputField
-                label="Full Name"
-                required
-                placeholder="e.g. Alex Morgan"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                error={formSubmitted && !fullName ? 'Full Name is required.' : undefined}
-              />
-              <InputField
-                label="Phone Number"
-                type="tel"
-                required
-                placeholder="e.g. (555) 234-5678"
-                helperText="Required customer contact information."
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                error={formSubmitted && !phone ? 'Phone Number is required.' : undefined}
-              />
-              <InputField
-                label="Email"
-                type="email"
-                optional
-                placeholder="alex@example.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-              />
-            </CardContent>
-          </div>
-
-          <CardFooter>
-            <Button
-              variant="primary"
-              size="lg"
-              fullWidth
-              onClick={() => setFormSubmitted(true)}
-            >
-              Confirm Appointment Request
-            </Button>
-          </CardFooter>
-        </Card>
-      </div>
-
-      {formSubmitted && fullName && phone && (
-        <Card className="border-status-confirmed-border bg-status-confirmed-bg/20">
-          <div className="flex items-start gap-4">
-            <div className="h-10 w-10 rounded-full bg-status-confirmed text-white flex items-center justify-center shrink-0">
-              <svg className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-                <path
-                  fillRule="evenodd"
-                  d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0 01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 011.05-.143z"
-                  clipRule="evenodd"
-                />
-              </svg>
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="text-base font-semibold text-text-primary">
-                  Booking Request Staged: #BK-8942
-                </h3>
-                <StatusBadge status="Pending" />
-              </div>
-              <p className="text-xs text-text-secondary mt-1">
-                Your appointment for {selectedSlot} has been recorded for {fullName}. Awaiting confirmation from {slug.replace(/-/g, ' ')}.
-              </p>
-            </div>
-          </div>
-        </Card>
-      )}
-    </div>
-  );
+        </> : service && step === 3 ? <>
+          <div className="context"><div><small>Selected appointment</small><strong>{service.name}</strong>
+            <p>{durationLabel(service.durationMinutes)} · {price(service.price)}</p>
+            {selection.date && <p>{dateLabel(selection.date)}</p>}
+          </div><Button variant="secondary" onClick={() => go(2)}>Change date or time</Button></div>
+          <CustomerInfoForm value={customer} onChange={setCustomer} onBack={() => go(2)} onSubmit={details => {
+            setCustomer(details);
+            // Prepared entirely in this slug-scoped session for T-32's future payload.
+            // The raw phone and explicit region are preserved; no normalization occurs here.
+            go(4);
+          }} />
+        </> : service && step === 4 ? <BookingReviewStep service={service} price={price(service.price)}
+          date={selection.date} slot={selection.slot} zone={business.timeZoneId} customer={customer}
+          pending={mutation.isPending} blocked={uncertain || retryAt > 0} onEdit={go} onConfirm={confirm} />
+        : step === 5 && receipt ? <BookingConfirmationStep receipt={receipt} zone={business.timeZoneId}
+          currencyCode={business.currencyCode} currencySymbol={business.currencySymbol} />
+          : step === 5 ? <section className="panel" role="status"><h3>Confirmation unavailable</h3>
+            <p>No booking confirmation is available in this session. Refreshing or reopening this page does not resubmit your booking.</p>
+          </section> : null}
+    </main>
+  </div>;
 }

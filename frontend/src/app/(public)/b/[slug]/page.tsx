@@ -1,26 +1,15 @@
-import React, { Suspense } from 'react';
+import { Suspense } from 'react';
 import BookingFlowClient from './booking-flow-client';
 
-export function generateStaticParams() {
-  return [{ slug: 'apex-barber' }];
+type RouteProps = { params: Promise<{ slug: string }> };
+
+async function BusinessBooking({ params }: RouteProps) {
+  const { slug } = await params;
+  return <BookingFlowClient key={slug} slug={slug} />;
 }
 
-export default async function PublicBookingSlugPage({
-  params,
-}: {
-  params: Promise<{ slug: string }>;
-}) {
-  const { slug } = await params;
-
-  return (
-    <Suspense
-      fallback={
-        <div className="p-8 text-center text-xs text-text-muted">
-          Loading booking flow...
-        </div>
-      }
-    >
-      <BookingFlowClient slug={slug} />
-    </Suspense>
-  );
+export default function PublicBookingPage(props: RouteProps) {
+  return <Suspense fallback={<p role="status">Loading booking page…</p>}>
+    <BusinessBooking {...props} />
+  </Suspense>;
 }

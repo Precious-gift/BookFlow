@@ -20,6 +20,8 @@ public static partial class BusinessProfileValidation
     [GeneratedRegex("^[a-z0-9]+(-[a-z0-9]+)*$", RegexOptions.CultureInvariant)]
     private static partial Regex SlugRegex();
 
+    public static bool HasValidSlugFormat(string slug) => SlugRegex().IsMatch(slug);
+
     [GeneratedRegex("^\\+?[0-9][0-9\\s().-]*[0-9]$", RegexOptions.CultureInvariant)]
     private static partial Regex PhoneRegex();
 
@@ -58,7 +60,7 @@ public static partial class BusinessProfileValidation
                 AddError(errors, "slug", $"Slug must not exceed {SlugMaxLength} characters.");
             }
 
-            if (!SlugRegex().IsMatch(slug))
+            if (!HasValidSlugFormat(slug))
             {
                 AddError(errors, "slug", "Slug must contain only lowercase letters, digits, and single hyphens between segments.");
             }

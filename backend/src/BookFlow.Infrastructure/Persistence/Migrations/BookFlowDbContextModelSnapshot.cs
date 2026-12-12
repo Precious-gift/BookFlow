@@ -191,7 +191,8 @@ namespace BookFlow.Infrastructure.Persistence.Migrations
                     b.Property<string>("NormalizedPhone")
                         .IsRequired()
                         .HasMaxLength(50)
-                        .HasColumnType("nvarchar(50)");
+                        .HasColumnType("nvarchar(50)")
+                        .UseCollation("Latin1_General_100_BIN2");
 
                     b.Property<string>("Notes")
                         .HasMaxLength(2000)
@@ -280,6 +281,11 @@ namespace BookFlow.Infrastructure.Persistence.Migrations
 
                     b.Property<TimeOnly>("EndTime")
                         .HasColumnType("time");
+
+                    b.Property<bool>("EndsAtMidnight")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
 
                     b.Property<TimeOnly>("StartTime")
                         .HasColumnType("time");

@@ -31,6 +31,8 @@ export class ApiClientError extends Error {
 }
 
 export interface RequestOptions extends Omit<RequestInit, 'body'> {
+  /** Optional decoder for JSON contracts containing exact decimal values. */
+  parseJson?: (text: string) => unknown;
   body?: unknown;
   params?: Record<string, string | number | boolean | undefined | null>;
   skipCsrf?: boolean;
@@ -65,7 +67,14 @@ export async function apiClient<T = unknown>(
   path: string,
   options: RequestOptions = {}
 ): Promise<T> {
-  const { body, headers = {}, params, skipCsrf, ...customConfig } = options;
+  return (await apiClientWithHeaders<T>(path, options)).data;
+}
+
+export async function apiClientWithHeaders<T>(
+  path: string,
+  options: RequestOptions = {}
+): Promise<{ data: T; headers: Headers }> {
+  const { body, headers = {}, params, skipCsrf, parseJson, ...customConfig } = options;
 
   const url = buildUrl(path, params);
 
@@ -129,15 +138,16 @@ export async function apiClient<T = unknown>(
 
   // Handle 204 No Content
   if (response.status === 204) {
-    return undefined as unknown as T;
+    return { data: undefined as T, headers: response.headers };
   }
 
   const contentType = response.headers.get('content-type');
   if (contentType && contentType.includes('application/json')) {
-    return (await response.json()) as T;
+    const data = parseJson ? parseJson(await response.text()) : await response.json();
+    return { data: data as T, headers: response.headers };
   }
 
-  return (await response.text()) as unknown as T;
+  return { data: await response.text() as T, headers: response.headers };
 }
 
 export const api = {

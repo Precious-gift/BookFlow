@@ -158,6 +158,10 @@ graph TD
 | 2 | **`T-07`** | Implement Shared UI Components and Presentation Route Groups | `T-06` | *None* | Core components: Button (Primary, Secondary, Destructive), InputField, TimeChip, StatusBadge (with text and distinct ... | - All components support loading, disabled, and error states.<br>  - Three distinct layout shells render cleanly across mobile (<640px), tablet (640-1024px), and desktop (1024px+). |
 | 3 | **`T-26`** | Build Public Marketing Landing Page & Brand Entry Points (PUB-01) | `T-06`, `T-07` | *None* | Implementation of screen PUB-01 (Landing Page); brand hero section, product value proposition, feature highlights, "H... | - Page renders cleanly across mobile, tablet, and desktop viewports.<br>  - CTA buttons route cleanly to `/register` and `/login`.<br>  - Zero authenticated navigation items appear on the public landing page. |
 
+#### T-30 implementation record
+
+The phone normalizer and tenant-scoped matching service, including the approved binary-collation migration and caller-owned serializable transaction protocol, are described in [Phone Normalization and Matching](../development/PHONE_NORMALIZATION_AND_MATCHING.md). Booking integration and transaction-level deadlock retry remain in T-32. Existing customer identities require review before deployment of the collation change; no development database migration was applied as part of T-30.
+
 #### Mandatory Prerequisites & Technical Rationale
 T-06 is the root frontend ticket initializing Next.js, TypeScript, Tailwind tokens, and QueryClient. T-07 builds core reusable components and layout route shells. Neither requires backend APIs.
 
@@ -252,14 +256,14 @@ Real appointment directory and live operational metrics (T-45, T-46) are deferre
 | Execution Step | Ticket ID | Title | Blocking Dependencies | Planning Prerequisites | Scope Summary | Key Acceptance Criteria |
 | :---: | :--- | :--- | :--- | :--- | :--- | :--- |
 | 1 | **`T-20`** | Implement Service Catalog CRUD & Soft-Deactivation API | `T-15`, `T-16` | *None* | `GET /api/v1/services` (returns all active and inactive), `POST /api/v1/services`, `PUT /api/v1/services/{id}`; valid... | - Duration < 5 or > 1440 returns 400 Bad Request.<br>  - Price < 0 returns 400 Bad Request.<br>  - Deactivating a service marks `IsActive = false` while preserving existing entity and DB records. |
-| 2 | **`T-22`** | Implement Working Period Domain Rules & Split-Shift Validation | `T-02` | *None* | Domain validation for `WorkingPeriod`: DayOfWeek (0–6), local StartTime, local EndTime; support split shifts (multipl... | - Shift with StartTime >= EndTime is rejected.<br>  - Overlapping shifts on the same DayOfWeek are rejected with 400 Bad Request. |
+| 2 | **`T-22`** | Implement Working Period Domain Rules & Split-Shift Validation | `T-02` | *None* | Validate recurring local shifts for weekdays 0–6, including split shifts and an exclusive midnight end. | - StartTime must precede the effective end. A flagged midnight end requires stored EndTime 00:00.<br>  - Overlapping shifts on the same DayOfWeek are rejected with 400 Bad Request. |
 | 3 | **`T-23`** | Implement Unavailable Period Domain Rules & Temporal Bounds Validation | `T-02` | *None* | Domain validation for `UnavailablePeriod`: StartDateTime (UTC), EndDateTime (UTC), optional Reason (max 500 chars); e... | - Block with StartDateTime >= EndDateTime is rejected.<br>  - Non-UTC datetime inputs are rejected or parsed strictly as UTC. |
 | 4 | **`T-21`** | Build Owner Services Catalog Interface & CRUD Modal (OWN-03) | `T-07`, `T-20` | *None* | Implementation of screen OWN-03 (Services); service cards/table layout; Create Service modal; Edit Service modal; Act... | - Displays list of active and inactive services with status badges.<br>  - Owner can toggle service active status with immediate UI feedback.<br>  - Form displays inline validation errors for negative price or duration out of range. |
-| 5 | **`T-24`** | Implement Availability Aggregate API with Parent Business RowVersion Concurrency | `T-15`, `T-16`, `T-22`, `T-23` | *None* | `GET /api/v1/availability` returning workingPeriods, unavailablePeriods, and strong ETag from `Business.RowVersion`; ... | - `GET /api/v1/availability` returns `ETag: "0x..."`.<br>  - `PUT` with valid `If-Match` atomically updates periods and increments Business.RowVersion.<br>  - `PUT` with stale `If-Match` returns HTTP 412 and leaves existing periods completely unchanged. |
+| 5 | **`T-24`** | Implement Availability Aggregate API with Parent Business RowVersion Concurrency | `T-15`, `T-16`, `T-22`, `T-23` | *None* | `GET /api/v1/availability` returns all tenant periods and the parent ETag. Conditional PUT replaces editable periods and preserves completed and ongoing blocks. See [API §3.5](../architecture/04-api-contracts.md#35-schedule-mutation-fr-09-fr-10). | - `GET /api/v1/availability` returns `ETag: "0x..."`.<br>  - `PUT` with valid `If-Match` atomically updates periods and increments Business.RowVersion.<br>  - `PUT` with stale `If-Match` returns HTTP 412 and leaves existing periods completely unchanged. |
 | 6 | **`T-25`** | Build Owner Working Hours & Blocked Periods Interface (OWN-04) | `T-07`, `T-24` | *None* | Implementation of screen OWN-04 (Availability); weekly 7-day schedule grid with day toggles; add/remove split shifts ... | - User can configure split shifts (e.g., 09:00-12:00 and 13:00-17:00) on any active day.<br>  - User can add a blocked period with reason.<br>  - Saving sends full aggregate payload with ETag; on 412 conflict, displays clear reload alert. |
 
 #### Mandatory Prerequisites & Technical Rationale
-T-22 and T-23 define domain rules and UTC conversion for working periods and blocked times. T-20 provides service catalog endpoints. T-24 provides concurrency-protected availability replacement.
+T-22 validates recurring local working periods. T-23 covers UTC bounds for blocked times. T-20 provides service catalog endpoints. T-24 provides concurrency-protected availability replacement.
 
 #### Scope Boundaries & Why Remaining Work is Excluded
 Public time-slot calculation (T-28) and public booking UI (T-29) belong to Phase 5.
@@ -293,6 +297,30 @@ Public time-slot calculation (T-28) and public booking UI (T-29) belong to Phase
 
 #### Mandatory Prerequisites & Technical Rationale
 T-20 (Services) and T-24 (Availability) are required by T-28 to compute available slots. T-30 provides E.164 phone normalization. T-32 provides serializable booking creation with deadlock retry.
+
+T-32 implements the anonymous booking POST with authoritative T-28 availability, T-30 matching, Pending snapshots, SQL Server Serializable locking and a shared three-retry budget for deadlocks/reference collisions. The approved optional `customerPhoneRegion` amendment carries T-31's explicit ISO region without an inferred default. Existing CSRF/origin validation and the configurable 10/minute/IP policy apply. No frontend/T-33 work or development-database migration is included. See [T-32 implementation and verification](../development/BOOKING_CREATION.md).
+
+#### T-29 implementation
+
+The public booking page implements CUS-01 and CUS-02 with the T-27 catalog and T-28 monthly availability. The approved temporary “Review selection” action focuses the local summary. See the [implementation and verification record](../development/PUBLIC_BOOKING_UI.md).
+
+#### T-31 implementation
+
+CUS-03 captures exactly Full Name, Phone Number and Email. The country/region selector is part of the Phone Number control and holds an explicit ISO region alongside the raw phone input in slug-scoped memory; no phone normalization, API contract change or persistence is performed by the frontend. CUS-04 is represented only by a temporary Step 4 handoff boundary, with edit/back navigation. T-33 replaces this boundary with the full review screen and booking submission. T-31 focused tests (18), full frontend regression (206), lint, typecheck, Webpack production build, diff check and visible responsive browser walkthrough passed. The visible walkthrough used a temporary in-memory GET-only API fixture and did not create an appointment. See the [public booking UI implementation and verification record](../development/PUBLIC_BOOKING_UI.md).
+
+#### T-27 implementation
+
+Guests can read the profile at `GET /api/v1/public/b/{slug}` and the catalog at `GET /api/v1/public/b/{slug}/services`. Both routes accept a canonical business slug and use the persisted activation flag. Unknown, malformed and deactivated slugs receive the same 404 Problem Details semantics. An Owner or Admin session grants the same public view as a guest. These safe GETs require no CSRF bootstrap.
+
+The profile exposes `name`, `slug`, `timeZoneId`, `currencyCode`, `currencySymbol`, `bio` and `logoUrl`. Both optional branding fields serialize as JSON null when absent. Services form a bare array with `id`, `name`, `durationMinutes` (integer) and `price` (decimal in the business currency). API §2.2 designates the service GUID as the selection identifier consumed by §2.3. Business and Owner identifiers, contact fields and concurrency tokens stay private.
+
+Each endpoint projects its DTOs with one read-only EF Core query against the unique slug index. The catalog projects an active business with its related active services, ordered by name and then ID per the Owner catalog convention. An empty catalog yields 200 with `[]`. The parent predicate and the child collection are evaluated in the same SQL statement. Successful responses specify `Cache-Control: no-store` so clients fetch current activation state.
+
+`PublicBookingEndpointTests` exercises these routes through HTTP against isolated SQL Server LocalDB databases, including business and service activation changes, exact JSON fields, cross-business selection, and authenticated Owner and Admin sessions.
+
+#### T-28 implementation
+
+The anonymous availability endpoint calculates slots against one consistent read of the business schedule, selected service and appointments. The approved grid, daylight-saving rules, worked response and acceptance fixtures are documented in [Public availability](../development/PUBLIC_AVAILABILITY.md).
 
 #### Scope Boundaries & Why Remaining Work is Excluded
 Owner appointment status changes and rescheduling actions belong to Phase 6.
@@ -514,4 +542,8 @@ The live Trello board ([BookFlow — MVP Implementation](https://trello.com/b/3B
 - **Total Authoritative Screens Covered:** 22 / 22
 - **Dependency Cycles:** 0 (Confirmed strict DAG)
 - **Missing Dependencies:** 0
-- **Application Code Modified:** 0 lines (Planning phase baseline established)
+- **Implementation checkpoint:** Completed implementation through T-34 is recorded in the development notes and architecture/API records referenced below; this planning document is no longer an application-code baseline.
+
+T-33 implements review and submission; T-34 renders the read-only CUS-05 confirmation from its successful 201 receipt. The screen presents the response reference, status, service/price snapshots, and UTC appointment instants formatted in public-profile business timezone/currency. It has zero action buttons. Approved deviation: public contact information is temporarily omitted because neither public profile nor receipt contract contains it; a separate corrective ticket is required to define a public contract and presentation. Refresh clears in-memory receipt data and safely starts a new flow without resubmitting. Verification evidence and limitations follow.
+
+T-33 live evidence: review, successful Step 5 handoff, persisted appointment/customer/snapshots and real 409 recovery ran through the real proxy/API against an isolated migrated LocalDB. T-34 completed two explicit successful browser submissions through the real same-origin proxy/API against a separate isolated fully migrated SQL database; SQL confirmed authoritative Pending snapshots. Refresh returned to Step 1 without a repeat POST. The zero-control screen was inspected visibly and in the accessibility tree. Successful-screen widths 1280/768/390/320 remain unverified because this in-app browser surface provides no viewport override (deferred CUS-05 responsive verification). Public business contact information is deferred pending a separately approved public contract. Booking submission still lacks server-side idempotency: an uncertain network/server result can follow a committed booking, so the frontend locks retries for that session. The T-30 binary-collation migration remains unapplied to development; deployment and review of existing customer identities are pending. Do not apply the migration or treat these follow-ups as complete in this checkpoint. See `docs/development/PUBLIC_BOOKING_UI.md`, `docs/development/PHONE_NORMALIZATION_AND_MATCHING.md`, and `docs/development/BOOKING_CREATION.md` for evidence and limits.

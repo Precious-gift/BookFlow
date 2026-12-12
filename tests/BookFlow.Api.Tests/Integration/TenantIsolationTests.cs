@@ -114,7 +114,9 @@ public class TenantIsolationTests : IClassFixture<BookFlowAuthTestFactory>
         {
             typeof(AuthController),
             typeof(CsrfController),
-            typeof(DiagnosticsController)
+            typeof(DiagnosticsController),
+            typeof(PublicBookingController),
+            typeof(BookingsController)
         };
 
         foreach (var controller in controllerTypes)

@@ -301,6 +301,23 @@ public class ModelValidationTests
         var endTimeProp = workingPeriodEntity.FindProperty(nameof(WorkingPeriod.EndTime));
         Assert.NotNull(endTimeProp);
         Assert.False(endTimeProp.IsNullable);
+        Assert.Equal("time", startTimeProp.GetColumnType());
+        Assert.Equal("time", endTimeProp.GetColumnType());
+
+        var midnight = workingPeriodEntity.FindProperty(nameof(WorkingPeriod.EndsAtMidnight));
+        Assert.NotNull(midnight);
+        Assert.False(midnight.IsNullable);
+        Assert.Equal("bit", midnight.GetColumnType());
+        Assert.Equal(false, midnight.GetDefaultValue());
+
+        Assert.Equal(nameof(WorkingPeriod.Id), Assert.Single(workingPeriodEntity.FindPrimaryKey()!.Properties).Name);
+        var businessIndex = Assert.Single(workingPeriodEntity.GetIndexes());
+        Assert.False(businessIndex.IsUnique);
+        Assert.Equal(nameof(WorkingPeriod.BusinessId), Assert.Single(businessIndex.Properties).Name);
+        var businessFk = Assert.Single(workingPeriodEntity.GetForeignKeys());
+        Assert.Equal(typeof(Business), businessFk.PrincipalEntityType.ClrType);
+        Assert.Equal(nameof(WorkingPeriod.BusinessId), Assert.Single(businessFk.Properties).Name);
+        Assert.Equal(DeleteBehavior.Cascade, businessFk.DeleteBehavior);
 
         var unavailablePeriodEntity = model.FindEntityType(typeof(UnavailablePeriod));
         Assert.NotNull(unavailablePeriodEntity);
@@ -309,14 +326,25 @@ public class ModelValidationTests
         var startDateTimeProp = unavailablePeriodEntity.FindProperty(nameof(UnavailablePeriod.StartDateTime));
         Assert.NotNull(startDateTimeProp);
         Assert.False(startDateTimeProp.IsNullable);
+        Assert.Equal("datetime2", startDateTimeProp.GetColumnType());
 
         var endDateTimeProp = unavailablePeriodEntity.FindProperty(nameof(UnavailablePeriod.EndDateTime));
         Assert.NotNull(endDateTimeProp);
         Assert.False(endDateTimeProp.IsNullable);
+        Assert.Equal("datetime2", endDateTimeProp.GetColumnType());
 
         var reasonProp = unavailablePeriodEntity.FindProperty(nameof(UnavailablePeriod.Reason));
         Assert.NotNull(reasonProp);
         Assert.True(reasonProp.IsNullable);
         Assert.Equal(500, reasonProp.GetMaxLength());
+        Assert.Equal(nameof(UnavailablePeriod.Id), Assert.Single(unavailablePeriodEntity.FindPrimaryKey()!.Properties).Name);
+        var unavailableIndex = Assert.Single(unavailablePeriodEntity.GetIndexes());
+        Assert.False(unavailableIndex.IsUnique);
+        Assert.Equal(nameof(UnavailablePeriod.BusinessId), Assert.Single(unavailableIndex.Properties).Name);
+        var unavailableFk = Assert.Single(unavailablePeriodEntity.GetForeignKeys());
+        Assert.True(unavailableFk.IsRequired);
+        Assert.Equal(typeof(Business), unavailableFk.PrincipalEntityType.ClrType);
+        Assert.Equal(nameof(UnavailablePeriod.BusinessId), Assert.Single(unavailableFk.Properties).Name);
+        Assert.Equal(DeleteBehavior.Cascade, unavailableFk.DeleteBehavior);
     }
 }

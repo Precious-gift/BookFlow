@@ -228,6 +228,7 @@ builder.Services.AddCors(options =>
         policy.WithOrigins(allowedOrigins)
               .AllowAnyMethod()
               .AllowAnyHeader()
+              .WithExposedHeaders("ETag")
               .AllowCredentials();
     });
     options.AddDefaultPolicy(policy =>
@@ -235,6 +236,7 @@ builder.Services.AddCors(options =>
         policy.WithOrigins(allowedOrigins)
               .AllowAnyMethod()
               .AllowAnyHeader()
+              .WithExposedHeaders("ETag")
               .AllowCredentials();
     });
 });
@@ -383,7 +385,17 @@ builder.Services.AddAuthorization();
 
 // Application Services
 builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddScoped<BookFlow.Domain.Services.PhoneNormalizationService>();
+builder.Services.AddScoped<BookFlow.Application.Interfaces.ICustomerMatchingStore, BookFlow.Infrastructure.Persistence.CustomerMatchingStore>();
+builder.Services.AddScoped<BookFlow.Application.Services.CustomerMatchingService>();
 builder.Services.AddScoped<IBusinessProfileService, BusinessProfileService>();
+builder.Services.AddScoped<IServiceCatalogService, ServiceCatalogService>();
+builder.Services.AddScoped<IPublicBookingService, PublicBookingService>();
+builder.Services.AddScoped<IBookingCreationService, BookingCreationService>();
+builder.Services.AddSingleton<IBookingReferenceGenerator, BookingReferenceGenerator>();
+builder.Services.AddScoped<IAvailabilityCalculationService, AvailabilityCalculationService>();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddScoped<IAvailabilityService, AvailabilityService>();
 builder.Services.AddScoped<IAdminSeeder, AdminSeeder>();
 builder.Services.AddHostedService<AdminStartupProvisioningHostedService>();
 

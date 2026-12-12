@@ -151,6 +151,7 @@ Authoritatively creates a Pending appointment (FR-15, FR-16, FR-17, FR-18).
   "startTimeUtc": "2024-11-01T13:00:00Z",
   "customerName": "Jane Doe",
   "customerPhone": "+15550100",
+  "customerPhoneRegion": "US",
   "customerEmail": "jane@example.com"
 }
 ```
@@ -168,7 +169,10 @@ Authoritatively creates a Pending appointment (FR-15, FR-16, FR-17, FR-18).
 ```
 
 **Authoritative Booking Validation & Concurrency Rules:**
-- **Rate Limiting:** Protect this endpoint against automated spam using ASP.NET Core's built-in rate limiter. Limit exceeded returns `429 Too Many Requests`.
+- **Phone Region (T-32 approved amendment, 2026-12-12):** Optional `customerPhoneRegion` accepts an ISO 3166-1 alpha-2 region, case-insensitively; uppercase is passed explicitly to T-30 normalization. Omission/null supplies no region. No region is inferred from business, server, timezone or currency. T-31's selected region can be sent without changing existing international-number clients. Invalid region values return field-level 400; the approved invalid-number fallback and extension rejection remain unchanged.
+- **Input boundary:** Required nonempty service GUID, customer name (100 characters maximum), phone compatible with T-30 normalization, and strict UTC `startTimeUtc` with seconds and uppercase `Z` (optional 1–7 fractional digits). Email is optional, valid when nonblank and at most 256 characters. Unknown properties, including client tenant IDs, status, snapshots and end time, return 400.
+- **Reference codes:** Five cryptographically random uppercase ASCII letters/digits, unique per business under the existing database index. Collisions and SQL deadlocks share at most three full-transaction retries after the initial attempt. Exhaustion returns the existing generic 500 Problem Details, not a slot conflict. Ambiguous commit failures are not blindly retried.
+- **Rate Limiting:** Uses the configurable built-in `BookingCreation` policy, default 10 requests/minute/client IP. Only configured trusted proxies can supply forwarded client IPs. Limit exceeded returns `429 Too Many Requests`. Existing global CSRF and origin checks apply to anonymous booking creation.
 - **Overlap Prevention:** A previous availability response is merely advisory. This endpoint MUST authoritatively validate that the requested slot fits entirely within valid working periods and does not overlap any unavailable periods or existing appointments.
 - **Transaction Guarantee:** This validation must occur within the approved `Serializable` database transaction. If the slot is no longer bookable, the transaction fails and returns a consistent `409 Conflict`. *See [03 Concurrency and Integrity](./03-concurrency-and-integrity.md).* Note: This design requires real SQL Server integration testing during implementation.
 - **Cross-Tenant Security:** Validates that `serviceId` belongs to `slug`. 
@@ -245,22 +249,53 @@ The following endpoints are protected and require the Owner authorization role, 
 ### 3.5 Schedule Mutation (FR-09, FR-10)
 Schedule mutation uses a single aggregate endpoint to guarantee atomic locking of the entire schedule against the `Business.RowVersion`.
 
+#### Working period boundaries
+
+In the aggregate contract, `startTime` and `endTime` are local clock values in the business timezone. With `endsAtMidnight` omitted or false, `startTime` must precede `endTime` on the same weekday. With `endsAtMidnight: true`, `endTime` must be exactly midnight and denotes the exclusive end of that weekday. A flagged period starting at midnight covers the full local day. The wire clock values always fit in `TimeOnly`.
+
+A Monday 22:00 to Tuesday 02:00 schedule uses these two periods in the aggregate payload.
+
+```json
+{
+  "workingPeriods": [
+    { "dayOfWeek": 1, "startTime": "22:00:00", "endTime": "00:00:00", "endsAtMidnight": true },
+    { "dayOfWeek": 2, "startTime": "00:00:00", "endTime": "02:00:00", "endsAtMidnight": false }
+  ]
+}
+```
+
+Intervals include the start and exclude the effective end, so adjacent periods are valid. A contradictory flag, invalid ordering, duplicate or overlap fails the aggregate update with HTTP 400 Validation Problem Details. Errors identify the input position, for example `workingPeriods[0].endTime` for a nonzero flagged end.
+
+#### Unavailable periods
+
+Supply both bounds as ISO 8601 UTC timestamps with a trailing `Z`, for example `2026-12-15T09:00:00Z`. Fractional seconds through seven digits preserve SQL precision. The API checks the input strings before conversion. Missing offsets and numeric offsets (including `+00:00`) return HTTP 400. The application validator accepts non-default `DateTimeKind.Utc` values and rejects local and unspecified kinds.
+
+Validate each business's complete proposed set of blocked intervals, including preserved rows. A period may span multiple dates. Require start before end, allow adjacency, and reject duplicates and overlaps. Normalize the optional reason by trimming it and treating blanks as null. Enforce the 500-character limit on the normalized value. Return HTTP 400 Validation Problem Details with original input positions for submitted rows, for example `unavailablePeriods[2].reason`.
+
+#### Aggregate operations
+
 - **`GET /api/v1/availability`**
-  - Returns `workingPeriods` and `unavailablePeriods`.
+  - Returns HTTP 200 with `workingPeriods` and `unavailablePeriods` arrays, including every completed, ongoing and future block for the authenticated business. Each child includes its GUID `id`. Working periods are ordered by weekday, start time, then ID. Blocks are ordered by UTC start, then ID.
   - **Headers:** Returns an opaque, strong ETag compatible with HTTP concurrency (e.g., `ETag: "0x00000000000007D1"`). The ETag is treated as an opaque strong validator.
 
 - **`PUT /api/v1/availability`**
   - **Headers:** Requires the exact strong ETag in `If-Match`. The client must return the strong ETag unchanged. Missing precondition header returns `428 Precondition Required`.
+  - A single quoted lowercase `0x` prefix followed by 16 uppercase hexadecimal digits represents the eight SQL Server rowversion bytes. Malformed, weak, wildcard and multiple validators return HTTP 400 Problem Details.
+  - Successful PUT returns HTTP 200 with the saved aggregate in GET format and its new ETag. Identical and empty replacements advance the parent version. Allowed cross-origin browser clients can read the ETag header.
   - **Aggregate Replacement Semantics:**
     - Explicitly omitted collection properties leave that collection unchanged.
-    - An explicitly empty collection (`[]`) clears all existing records in that collection.
+    - An explicitly empty collection (`[]`) clears editable records in that collection. Historical unavailable periods are preserved.
     - Submitting `null` for a collection returns `400 Bad Request`.
-    - Existing IDs belonging to the tenant are updated. Omitted IDs within a submitted collection are deleted.
+    - Existing editable IDs belonging to the tenant are updated. Omitted editable IDs within a submitted collection are deleted.
+    - Omit the child ID to create a new row. Supply weekday and both local clock bounds on each working period. Supply both UTC bounds on each block. The optional reason defaults to null. Null entries and unrecognized object properties return 400.
+    - Compare submitted unavailable periods with stored tenant rows. Preserve omitted historical rows and reject attempts to change or remove historical records. Structural validation alone cannot enforce this rule.
+    - T-24 approved policy uses one UTC instant per replacement, including retries. Completed blocks have `endDateTime <= referenceUtc`. Ongoing blocks have `startDateTime <= referenceUtc < endDateTime`. Both retain their stored IDs and values. A client may omit them or echo them unchanged. A changed protected row returns 400. New blocks and edited future blocks must start strictly after the reference instant.
     - Duplicate IDs return `400 Bad Request`.
     - Unknown or cross-business IDs return `404 Not Found`, without exposing another business's data.
     - Any validation or concurrency failure leaves working periods and unavailable periods unchanged.
   - **Atomic Concurrency Guarantee:** All child mutations and the conditional parent `Business.RowVersion` update must execute in one atomic database transaction. Concurrency detection depends on a correctly configured EF Core concurrency token and a concurrency-aware conditional update checking the original SQL Server rowversion. A stale token rolls back all child changes. (Do not assume arbitrary SQL automatically triggers EF Core concurrency exceptions).
   - **Conflict Response:** A stale precondition returns `412 Precondition Failed`.
+  - The owner UI must keep the original ETag while editing. On 412, preserve the user's draft, reload the committed aggregate and let the owner reconcile the changes before submitting with the refreshed ETag. A profile edit can also invalidate an availability ETag.
   - *Implementation Verification:* Real SQL Server integration tests must cover concurrent schedule mutations to verify rollback and ensure no partial commits occur.
 
 ## 4. Owner Appointment Management API

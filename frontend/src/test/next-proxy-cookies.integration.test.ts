@@ -22,6 +22,14 @@ describe('Next.js API Proxy Rewrites & Multiple Set-Cookie Forwarding (T-12 POC)
   beforeAll(async () => {
     // 1. Start deterministic Mock Backend
     mockBackend = http.createServer((req, res) => {
+      if (req.url === '/api/v1/availability') {
+        const tag = '"0x000000000000000A"';
+        const version = req.headers['if-match'];
+        const status = req.method === 'GET' || version === tag ? 200 : version ? 412 : 428;
+        res.writeHead(status, { ETag: tag, 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ csrf: req.headers['x-xsrf-token'], version }));
+        return;
+      }
       if (req.url?.startsWith('/api/v1/diagnostics/multi-cookie')) {
         // Issue 3 distinct Set-Cookie headers with individual attributes
         res.setHeader('Set-Cookie', [
@@ -197,4 +205,16 @@ describe('Next.js API Proxy Rewrites & Multiple Set-Cookie Forwarding (T-12 POC)
     expect(body.receivedCookieHeader).toContain('test_session_id=abc123xyz');
     expect(body.receivedCookieHeader).toContain('user_pref=dark');
   }, 15000);
+
+  it('forwards availability versions, CSRF and precondition statuses', async () => {
+    const url = `http://127.0.0.1:${nextPort}/api/v1/availability`;
+    const tag = (await fetch(url)).headers.get('etag');
+    expect(tag).toBe('"0x000000000000000A"');
+    const put = (headers: Record<string, string>) => fetch(url, { method: 'PUT', headers });
+    const saved = await put({ 'If-Match': tag!, 'X-XSRF-TOKEN': 'fixture' });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual({ version: tag, csrf: 'fixture' });
+    expect((await put({ 'If-Match': '"0x000000000000000B"' })).status).toBe(412);
+    expect((await put({})).status).toBe(428);
+  });
 });

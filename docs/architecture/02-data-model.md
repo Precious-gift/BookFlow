@@ -74,6 +74,7 @@ erDiagram
         int DayOfWeek
         time StartTime
         time EndTime
+        bool EndsAtMidnight
     }
 
     UnavailablePeriod {
@@ -107,6 +108,26 @@ This mechanically guarantees cross-tenant integrity at the SQL Server level.
 - **UTC Storage:** All absolute instants in time (`Appointment.StartTime`, `Appointment.EndTime`, and `UnavailablePeriod` bounds) are stored strictly in UTC.
 - **Business Time Zones:** `Business.TimeZoneId` stores an explicit IANA time-zone identifier (e.g., `America/New_York`). This guarantees accurate resolution of local daylight-saving time shifts when generating dynamic schedules.
 - **Working Periods:** Support split shifts (multiple periods per day). **Overnight shifts within a single record are prohibited.** An overnight shift must be modeled as two separate records split at midnight. `WorkingPeriod.StartTime` and `EndTime` are stored as local clock times (`TIME` type) interpreted against `Business.TimeZoneId`; they are not UTC values.
+
+### Recurring working period validation (T-22)
+
+The application uses .NET weekday numbering, Sunday (0) through Saturday (6). Every interval includes its start and excludes its effective end. With `EndsAtMidnight = false`, the end is the stored local time and `StartTime < EndTime` is required. Two shifts can meet at an endpoint or have a gap. Overlapping and identical intervals within one business and weekday are invalid. Input order has no scheduling significance. An omitted weekday has no working hours. An empty list is valid and clears working hours when explicitly submitted under the aggregate replacement contract.
+
+**Exclusive midnight.** CLR `TimeOnly` and SQL Server `time(7)` can store the start of a day (`00:00`). Their range ends one tick before the following midnight. To end a shift exactly there, store `EndTime = 00:00` with `EndsAtMidnight = true`. Any nonzero stored end, even one tick, is invalid with this flag. A flagged period starting at `00:00` covers the full local day. The same two clock values with the flag cleared have zero duration and are invalid.
+
+Validation and future availability calculations use the interval from `StartTime.Ticks` to `GetEffectiveEndTicks()`. The latter returns `TimeSpan.TicksPerDay` for a flagged row and `EndTime.Ticks` otherwise. A Monday shift from 22:00 until Tuesday 02:00 uses a flagged Monday period ending at midnight and an ordinary Tuesday period from 00:00 to 02:00. The same split works from Saturday (6) into Sunday (0). The first period covers time only within its own weekday.
+
+**Migration and writes.** The required SQL `bit` defaults to zero for existing rows and inserts that omit it. Existing clock values keep their meaning. The future aggregate write must validate the entire proposed schedule before saving. The migration adds no row checks, so it can preserve all legacy rows without requiring their contents to satisfy a new constraint. Before downgrading, preserve or explicitly resolve any flagged rows. Dropping the flag retains their clock values but loses their exclusive-midnight meaning.
+
+### Absolute unavailable periods (T-23)
+
+An unavailable period blocks one business for the half-open UTC interval `[StartDateTime, EndDateTime)`. Both bounds are required, non-default UTC `DateTime` values, and the start must precede the end. A single interval can cross midnight, months or years. Adjacent intervals are valid. Overlaps and duplicate bounds within the same business are invalid. The future availability calculation subtracts these blocked intervals from otherwise bookable time.
+
+SQL Server stores each bound in `datetime2(7)`, with one .NET tick of precision. The EF mapping accepts UTC writes and restores `DateTimeKind.Utc` when reading trusted UTC clock values. It preserves the ticks in both directions. The nullable reason maps to `nvarchar(500)`. The application trims surrounding whitespace, treats blank reasons as null and checks the normalized length. The write service must apply that normalization before saving.
+
+Structural validation is independent of the current time, so a stored period remains valid after it ends. Historical immutability requires comparing proposed changes with stored rows at the aggregate write boundary.
+
+T-24 protects completed and ongoing blocks from the moment their start is reached. The aggregate preserves those rows in place, including on an empty-array replacement. See [schedule mutation](./04-api-contracts.md#35-schedule-mutation-fr-09-fr-10) for the approved edit policy and [schedule concurrency](./03-concurrency-and-integrity.md#2-schedule-mutation-concurrency) for the parent locking protocol. T-24 uses the existing SQL Server rowversion and the T-22 midnight-boundary column.
 
 ## Customer Matching and Phone Normalization
 

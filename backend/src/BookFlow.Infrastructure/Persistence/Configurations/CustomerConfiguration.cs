@@ -20,6 +20,7 @@ public class CustomerConfiguration : IEntityTypeConfiguration<Customer>
             .IsRequired();
 
         builder.Property(c => c.NormalizedPhone)
+            .UseCollation("Latin1_General_100_BIN2")
             .HasMaxLength(50)
             .IsRequired();
 
