@@ -307,7 +307,7 @@ Retrieves a paginated list of appointments for the owner's business. Private CRM
 
 **`GET /api/v1/appointments`**
 
-**Headers:** Returns a strong ETag on the response.
+**Headers:** Returns a quoted strong SHA-256 ETag computed over normalized date, status and pagination filters and the exact UTF-8 response body. Equivalent filters (including reordered or repeated statuses) normalize identically. A short read-only SQL Server Serializable transaction produces the business timezone, filtered count and page from one consistent database view. The ETag is a list representation validator, not an appointment mutation token; this endpoint defines no conditional request behavior.
 
 **Query Parameters:**
 - `startDate` (Optional, `YYYY-MM-DD`): Inclusive start of the local calendar range.
@@ -320,6 +320,10 @@ Retrieves a paginated list of appointments for the owner's business. Private CRM
 
 **Ordering:** Deterministically ordered by `StartTime` ascending, followed by `Id` ascending as a unique tie-breaker.
 
+`servicePriceSnapshot` is the appointment's historical decimal price as a JSON number, independent of the current service catalog price. Format it with the business currency.
+
+**Temporal filtering:** Select appointments by their start time, using the inclusive business-local calendar dates. Convert the start of `startDate` and the start of the day after `endDate` to UTC and use a half-open interval `[start, end)`. Calendar boundaries use the persisted IANA timezone, including its offset transitions. A nonexistent local midnight advances to the first valid local time; an ambiguous midnight uses its earlier UTC occurrence.
+
 **Response (200 OK):**
 ```json
 {
@@ -331,6 +335,7 @@ Retrieves a paginated list of appointments for the owner's business. Private CRM
       "startTimeUtc": "2024-11-01T13:00:00Z",
       "endTimeUtc": "2024-11-01T14:00:00Z",
       "serviceNameSnapshot": "Standard Consultation",
+      "servicePriceSnapshot": 50.00,
       "customer": {
         "id": "cust-uuid",
         "name": "Jane Doe",
@@ -422,6 +427,19 @@ Updates the start time of an existing appointment.
 - **Concurrency Strategy:** Enforces optimistic concurrency using the `rowversion` token for the atomic write.
 - *Unresolved / Integration Requirement:* The exact transaction boundaries and SQL Server concurrency scenarios for competing reschedules must be empirically tested during implementation; this design document cannot claim empirical verification without executed tests.
 
+### 4.5 Owner Rescheduling Availability (T-40 approved correction)
+**`GET /api/v1/appointments/{id}/reschedule-availability`**
+
+Owner authorization and authenticated tenant resolution apply. Required `startDate` and `endDate` are inclusive business-local `YYYY-MM-DD` dates, using the public availability date validation (current/future dates, ordered range, at most 31 dates). The response reuses §2.3's `{ timeZoneId, days: [{ date, slots: [{ startTimeUtc, endTimeUtc }] }] }` structure, includes empty dates, and sends `Cache-Control: no-store`.
+
+- Uses the appointment's `ServiceDurationSnapshot`, never the current catalog duration; inactive services remain eligible under T-39's approved historical-appointment rule.
+- Only Pending and Confirmed appointments are eligible (400 otherwise); past source appointments may move to eligible future slots.
+- Excludes only this appointment from the business-wide non-Cancelled appointment overlap query. Working periods, unavailable periods, timezone/DST, alignment and midnight rules reuse the existing availability calculator.
+- Returns 401 for anonymous, 403 for non-Owner or inactive business, and indistinguishable 404 responses for missing/foreign appointments. Client-supplied tenant identifiers are prohibited. Validation failures return 400 Problem Details.
+- Reads its inputs in a Serializable transaction. Results are advisory: the existing reschedule PUT retains all authoritative transaction, availability and exact individual If-Match enforcement. No mutation is performed, no appointment ETag is returned, and no CSRF header is required for this GET.
+
+This owner-only correction was explicitly approved for T-40 on December 12, 2026. The public availability endpoint and contract are unchanged.
+
 ## 5. Owner CRM API
 
 These endpoints are protected (Owner role) and enforce strict tenant isolation. CRM notes are private and restricted to the authenticated owner. Mutating operations (e.g., updating profiles) must be server-side rejected if the business `IsActive` flag is false.
@@ -430,6 +448,10 @@ These endpoints are protected (Owner role) and enforce strict tenant isolation. 
 **`GET /api/v1/customers`**
 
 **Query Parameters:**
+- `search` (Optional, string; T-42 approved amendment): Trim surrounding whitespace; omitted/empty is unfiltered. Maximum 256 characters after trimming; longer values return `400 Bad Request`.
+  - Match any of customer name, email or stored normalized phone using literal substring matching. Name/email use `Latin1_General_100_CI_AS` (case-insensitive, accent-sensitive); null email does not match. SQL wildcard characters such as `%`, `_`, `[` and backslash are literal text.
+  - Phone also supports formatting-tolerant substring matching when input contains at least one ASCII digit and only digits, `+`, ASCII spaces, parentheses, hyphens or periods. Remove these formatting characters from input and stored phone for comparison only. No country-code inference, stored-value changes, phone normalization or customer-identity matching changes.
+  - Tenant restriction, search, filtered count, deterministic ordering and pagination execute in SQL. `totalCount` is the filtered tenant total; response structure and notes exclusion remain unchanged.
 - `page` (Optional, integer): Defaults to `1`.
 - `pageSize` (Optional, integer): Defaults to `50`. Maximum `100`.
   - *Validation:* Values `< 1` for `page` or `pageSize`, or `pageSize > 100`, return `400 Bad Request`.
@@ -459,6 +481,8 @@ These endpoints are protected (Owner role) and enforce strict tenant isolation. 
 **`GET /api/v1/customers/{id}`**
 
 Returns the customer's CRM profile and appointment history.
+
+**T-43 approved clarification (2026-12-13):** Owner-only and authenticated-tenant scoped; unknown or cross-tenant IDs return 404. Inactive owners retain read access. History includes every lifecycle status, ordered by `startTimeUtc DESC, Id ASC`, using stored service snapshots. Nullable `email` and private `notes` are returned explicitly as null when absent. Notes remain excluded from the customer directory.
 
 **Response (200 OK):**
 ```json
@@ -491,6 +515,7 @@ Allows the owner to update CRM data.
 {
   "name": "Jane Doe",
   "phone": "+15550100",
+  "phoneRegion": "US",
   "email": null,
   "notes": null
 }
@@ -501,7 +526,11 @@ Allows the owner to update CRM data.
 - `name` is enforced at a maximum of 100 characters.
 - `notes` is optional and enforced at a maximum of 2,000 characters.
 - **Phone Processing:** Valid phone inputs are strictly normalized to E.164. Invalid inputs use the deterministic fallback, setting `IsPhoneValid = False`.
+- **Phone Region (T-43 approved amendment, 2026-12-13):** Optional `phoneRegion` uses the same case-insensitive ISO 3166-1 alpha-2 validation as T-32's `customerPhoneRegion`. Omission/null supplies no region; no default is inferred. T-30 extension rejection and fallback rules apply. Invalid region values return field-level 400.
 - **Uniqueness Protection:** Evaluates the `UNIQUE (BusinessId, NormalizedPhone, IsPhoneValid)` constraint. If the update results in a collision, the API returns `409 Conflict`. The system must never silently merge customer records or reassign history.
+- **Response (T-43 approved amendment, 2026-12-13):** 200 OK with the complete §5.2 dossier after persistence, including the ordered history and explicit nullable fields.
+- **Concurrency (T-43 approved decision):** No new ETag or If-Match requirement. The existing unique index protects concurrent phone identity writes; a rejected update leaves the complete profile unchanged. Customer identity, tenant and appointment associations/snapshots are preserved.
+- **Input/security boundary:** `name` and `phone` are required and nonblank. Email, when supplied, must be valid and at most 256 characters. Unknown payload members (including tenant identifiers) return 400. Owner authorization, authenticated tenant resolution, activation enforcement for writes, and existing CSRF protection apply.
 
 ## 6. Dashboard Metrics API
 

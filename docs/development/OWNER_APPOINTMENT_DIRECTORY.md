@@ -1,0 +1,13 @@
+# Owner appointment directory (T-35)
+
+`GET /api/v1/appointments` is an Owner-only, read-only directory. The existing tenant filter resolves the authenticated business and rejects client-supplied business IDs; inactive businesses retain read access. SQL queries constrain both count and items to that business. The projection uses historical appointment service snapshots and customer contact fields; CRM notes are never selected.
+
+The T-36 price correction also projects `servicePriceSnapshot` from the appointment as a JSON decimal number. It does not read the current service price. The exact response bytes remain part of the list ETag, so a changed snapshot changes the ETag while a catalog-only price change does not.
+
+Dates are strict `YYYY-MM-DD`, both supplied or both omitted. Omission selects the current calendar month in the persisted IANA business timezone. The inclusive range is at most 366 days. Appointment start times are filtered using the UTC half-open interval between local midnight at the first date and local midnight after the last date. Midnight gaps advance to the first valid local time and folds select the earlier instant. Status values can be repeated and are deduplicated. Page defaults to 1 and page size to 50; the maximum size is 100. Results sort by start time then ID, and count is calculated before SQL pagination.
+
+Approved T-35 decisions: start-time rather than overlap filtering; the strong quoted ETag is SHA-256 over normalized filters and the exact UTF-8 JSON response. Equivalent status sets normalize to the same value. A short read-only Serializable transaction covers timezone, count and page reads, ensuring the body and ETag represent one consistent view. No schema or conditional request behavior was added.
+
+Verification: the focused T-35 suite passed 20 unit and isolated SQL Server integration cases, including raw JSON inspection with nonempty private notes, tenant-scoped counts, DST and leap-day boundaries, authorization, pagination and ETag stability/invalidation. The full backend project suites passed 342 API and 189 infrastructure tests. No frontend or browser checks were run. Serializable reads can hold SQL Server locks until the two read queries finish; the transaction is committed before serialization and response delivery.
+
+Price correction verification: focused T-35 tests passed 21 cases, including a new integration case proving catalog changes do not alter the snapshot or ETag, and a snapshot change alters both the returned price and ETag. Full backend regression passed 343 API and 189 infrastructure tests, and the backend build passed. The targeted T-36 browser verification is recorded in the owner appointments UI record.

@@ -1,5 +1,4 @@
 using System.Data;
-using System.Globalization;
 using System.Security.Cryptography;
 using BookFlow.Application.Exceptions;
 using BookFlow.Application.Interfaces;
@@ -45,25 +44,8 @@ public sealed class BookingCreationService(IServiceScopeFactory scopes, TimeProv
                 var service = await db.Services.AsNoTracking().SingleOrDefaultAsync(s => s.BusinessId == business.Id && s.Id == request.ServiceId, cancellationToken)
                     ?? throw new NotFoundException("The requested service was not found.");
                 if (!service.IsActive) throw Invalid("serviceId", "The selected service is unavailable.");
-                var now = clock.GetUtcNow().UtcDateTime;
-                if (start < now || start.Ticks > DateTime.MaxValue.Ticks - service.DurationMinutes * TimeSpan.TicksPerMinute)
-                    throw Invalid("startTimeUtc", "The booking time must be a valid current or future instant.");
-                var end = start.AddMinutes(service.DurationMinutes);
-                var zone = TimeZoneInfo.FindSystemTimeZoneById(business.TimeZoneId);
-                // Avoid overflow when converting extreme instants into a business-local date.
-                if (start.Year is < 2 or > 9998) throw Invalid("startTimeUtc", "The booking time is outside the supported calendar range.");
-                var date = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(start, zone));
-                var key = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-                var dates = AvailabilityDateRange.Parse(key, key, DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(now, zone)));
-                var shifts = await db.WorkingPeriods.AsNoTracking().Where(p => p.BusinessId == business.Id).ToArrayAsync(cancellationToken);
-                var blocks = await db.UnavailablePeriods.AsNoTracking().Where(p => p.BusinessId == business.Id && p.StartDateTime < end && p.EndDateTime > start)
-                    .Select(p => new AvailabilityUtcInterval(p.StartDateTime, p.EndDateTime)).ToListAsync(cancellationToken);
-                // This business-wide predicate is protected by Serializable range locks even for an empty result.
-                var overlaps = await db.Appointments.AsNoTracking().AnyAsync(a => a.BusinessId == business.Id &&
-                    a.Status != AppointmentStatus.Cancelled && a.StartTime < end && a.EndTime > start, cancellationToken);
-                if (overlaps || !AvailabilityCalculator.Calculate(dates, zone, now, service.DurationMinutes, shifts, blocks, cancellationToken)
-                        .SelectMany(d => d.Slots).Any(s => s.StartTimeUtc == start && s.EndTimeUtc == end))
-                    throw new BookingSlotUnavailableException();
+                var end = await AppointmentSlotValidation.ValidateAsync(db, business, start, service.DurationMinutes,
+                    clock.GetUtcNow().UtcDateTime, null, cancellationToken);
                 var customer = await scope.ServiceProvider.GetRequiredService<CustomerMatchingService>().MatchAsync(
                     business.Id, request.CustomerPhone!, request.CustomerName, request.CustomerEmail,
                     request.CustomerPhoneRegion?.ToUpperInvariant(), cancellationToken);
@@ -91,7 +73,7 @@ public sealed class BookingCreationService(IServiceScopeFactory scopes, TimeProv
 
     private static ValidationException Invalid(string field, string message) => new(new Dictionary<string, string[]> { [field] = [message] });
 
-    private static bool SqlFailure(Exception exception, int number)
+    internal static bool SqlFailure(Exception exception, int number)
     {
         for (Exception? current = exception; current is not null; current = current.InnerException)
             if (current is SqlException sql && sql.Number == number) return true;

@@ -396,6 +396,11 @@ builder.Services.AddSingleton<IBookingReferenceGenerator, BookingReferenceGenera
 builder.Services.AddScoped<IAvailabilityCalculationService, AvailabilityCalculationService>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<IAvailabilityService, AvailabilityService>();
+builder.Services.AddScoped<IAppointmentDirectory, AppointmentDirectory>();
+builder.Services.AddScoped<ICustomerDirectory, CustomerDirectory>();
+builder.Services.AddScoped<ICustomerDetailsService, CustomerDetailsService>();
+builder.Services.AddScoped<IAppointmentDetailsService, AppointmentDetailsService>();
+builder.Services.AddScoped<IAppointmentReschedulingService, AppointmentReschedulingService>();
 builder.Services.AddScoped<IAdminSeeder, AdminSeeder>();
 builder.Services.AddHostedService<AdminStartupProvisioningHostedService>();
 
