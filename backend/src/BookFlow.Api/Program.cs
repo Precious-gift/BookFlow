@@ -397,6 +397,7 @@ builder.Services.AddScoped<IAvailabilityCalculationService, AvailabilityCalculat
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<IAvailabilityService, AvailabilityService>();
 builder.Services.AddScoped<IAppointmentDirectory, AppointmentDirectory>();
+builder.Services.AddScoped<IDashboardMetrics, DashboardMetrics>();
 builder.Services.AddScoped<ICustomerDirectory, CustomerDirectory>();
 builder.Services.AddScoped<ICustomerDetailsService, CustomerDetailsService>();
 builder.Services.AddScoped<IAppointmentDetailsService, AppointmentDetailsService>();

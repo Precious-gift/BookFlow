@@ -68,6 +68,7 @@ describe('T-38 appointment details', () => {
     expect(options?.credentials).toBe('same-origin');
     expect(bootstrapCsrf).toHaveBeenCalledTimes(1);
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['/api/v1/appointments', 'tenant'] });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['/api/v1/dashboard/metrics', 'tenant'] });
     expect(cache.getQueryState(['/api/v1/appointments', 'tenant', 'agenda'])?.isInvalidated).toBe(true);
     expect(cache.getQueryState(['/api/v1/appointments', 'tenant', 'calendar'])?.isInvalidated).toBe(true);
     expect(cache.getQueryState(['/api/v1/appointments', 'other', 'agenda'])?.isInvalidated).toBe(false);

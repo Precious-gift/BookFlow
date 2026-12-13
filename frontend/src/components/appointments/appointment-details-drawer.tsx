@@ -62,7 +62,7 @@ export function AppointmentDetailsDrawer({ id, tenant, profile, onClose }: {
         setConfirming(false);
         setFeedback({ message: `Appointment ${result.data.status.toLowerCase()} successfully.`, error: false });
       }
-      await cache.invalidateQueries({ queryKey: ['/api/v1/appointments', tenant] });
+      await Promise.all([cache.invalidateQueries({ queryKey: ['/api/v1/appointments', tenant] }), cache.invalidateQueries({ queryKey: ['/api/v1/dashboard/metrics', tenant] })]);
     },
     onError: error => {
       if (!alive.current) return;
@@ -96,7 +96,7 @@ export function AppointmentDetailsDrawer({ id, tenant, profile, onClose }: {
     if (!alive.current) return;
     if (result.isSuccess) {
       setBlocked(false); setFeedback(null);
-      await cache.invalidateQueries({ queryKey: ['/api/v1/appointments', tenant] });
+      await Promise.all([cache.invalidateQueries({ queryKey: ['/api/v1/appointments', tenant] }), cache.invalidateQueries({ queryKey: ['/api/v1/dashboard/metrics', tenant] })]);
     }
   };
   const formatTime = (value: string) => new Intl.DateTimeFormat('en-US', { timeZone: profile.timeZoneId, dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));

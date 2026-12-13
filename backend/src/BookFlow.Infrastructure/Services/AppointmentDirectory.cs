@@ -17,8 +17,8 @@ public sealed class AppointmentDirectory(BookFlowDbContext db, TimeProvider cloc
         var zone = TimeZoneInfo.FindSystemTimeZoneById(zoneId);
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(clock.GetUtcNow().UtcDateTime, zone));
         var filter = AppointmentDirectoryFilter.Parse(request, today);
-        var lower = Boundary(filter.Start, zone);
-        DateTime? upper = filter.End == DateOnly.MaxValue ? null : Boundary(filter.End.AddDays(1), zone);
+        var lower = LocalDateBoundary.ToUtc(filter.Start, zone);
+        DateTime? upper = filter.End == DateOnly.MaxValue ? null : LocalDateBoundary.ToUtc(filter.End.AddDays(1), zone);
         var query = db.Appointments.AsNoTracking().Where(a => a.BusinessId == businessId && a.StartTime >= lower);
         if (upper is not null) query = query.Where(a => a.StartTime < upper.Value);
         if (filter.Status.Length > 0) query = query.Where(a => filter.Status.Contains(a.Status));
@@ -35,13 +35,4 @@ public sealed class AppointmentDirectory(BookFlowDbContext db, TimeProvider cloc
         return new(new(items, count, filter.Page, filter.PageSize), filter.Normalized);
     }
 
-    // The first real instant of a local date; folds choose the earlier occurrence.
-    private static DateTime Boundary(DateOnly date, TimeZoneInfo zone)
-    {
-        var local = date.ToDateTime(TimeOnly.MinValue);
-        while (zone.IsInvalidTime(local)) local = local.AddMinutes(1);
-        var offset = zone.IsAmbiguousTime(local) ? zone.GetAmbiguousTimeOffsets(local).Max() : zone.GetUtcOffset(local);
-        var ticks = Math.Clamp(local.Ticks - offset.Ticks, DateTime.MinValue.Ticks, DateTime.MaxValue.Ticks);
-        return new DateTime(ticks, DateTimeKind.Utc);
-    }
 }

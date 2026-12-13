@@ -81,7 +81,7 @@ describe('T-40 owner rescheduling', () => {
     expect(new Headers(options!.headers).get('X-XSRF-TOKEN')).toBe('csrf-value');
     expect(options!.credentials).toBe('same-origin');
     expect(cache.getQueryData(['appointment-details', 'tenant', 'one'])).toMatchObject({ etag: freshTag, data: { startTimeUtc: slot.startTimeUtc } });
-    for (const queryKey of [['/api/v1/appointments', 'tenant'], ['appointment-details', 'tenant', 'one'], ['reschedule-availability', 'tenant'], ['public-booking', 'studio', 'availability']]) expect(invalidate).toHaveBeenCalledWith({ queryKey });
+    for (const queryKey of [['/api/v1/dashboard/metrics', 'tenant'], ['/api/v1/appointments', 'tenant'], ['appointment-details', 'tenant', 'one'], ['reschedule-availability', 'tenant'], ['public-booking', 'studio', 'availability']]) expect(invalidate).toHaveBeenCalledWith({ queryKey });
     expect(cache.getQueryState(['/api/v1/appointments', 'other', 'agenda'])?.isInvalidated).toBe(false);
     expect(cache.getQueryState(['reschedule-availability', 'other', 'two'])?.isInvalidated).toBe(false);
     expect(availabilityCalls().every(([url]) => String(url).startsWith('/api/v1/appointments/one/reschedule-availability?'))).toBe(true);

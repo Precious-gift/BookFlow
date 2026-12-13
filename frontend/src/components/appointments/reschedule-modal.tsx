@@ -55,6 +55,7 @@ export function RescheduleModal({ version, tenant, profile, onClose, onSuccess, 
       if (alive.current && cache.getQueryState(appointmentDetailsKey(tenant, id))) onSuccess(result);
       await Promise.all([
         cache.invalidateQueries({ queryKey: ['/api/v1/appointments', tenant] }),
+        cache.invalidateQueries({ queryKey: ['/api/v1/dashboard/metrics', tenant] }),
         cache.invalidateQueries({ queryKey: appointmentDetailsKey(tenant, id) }),
         cache.invalidateQueries({ queryKey: rescheduleAvailabilityKey(tenant) }),
         cache.invalidateQueries({ queryKey: ['public-booking', profile.slug, 'availability'] }),

@@ -55,6 +55,7 @@ export function CustomerProfileDrawer({ id, tenant, onClose }: { id: string; ten
       else setEditing(false);
       setFeedback({ error: false, message: 'notes' in changes ? 'Notes saved.' : 'Contact information saved.' });
       void cache.invalidateQueries({ queryKey: ['/api/v1/customers', tenant] });
+      if (!('notes' in changes)) void cache.invalidateQueries({ queryKey: ['/api/v1/appointments', tenant] });
     },
     onError: error => {
       const status = error instanceof ApiClientError ? error.status : undefined;
