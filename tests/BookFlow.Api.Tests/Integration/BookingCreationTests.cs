@@ -47,7 +47,8 @@ public sealed class BookingCreationTests(BookingCreationTestFactory factory) : I
     }
 
     [Fact]
-    public async Task FiveSimultaneousHttpRequests_OneCreatedFourConflicts_NoOrphans()
+    [Trait("Category", "Concurrency")]
+    public async Task TenSimultaneousHttpRequests_OneCreatedNineConflicts_NoOrphans()
     {
         var (b, s) = await Seed();
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -57,28 +58,29 @@ public sealed class BookingCreationTests(BookingCreationTestFactory factory) : I
         {
             if (!command.CommandText.Contains("WITH (UPDLOCK, HOLDLOCK) WHERE Slug")) return;
             connections.Add(((SqlConnection)command.Connection!).ClientConnectionId);
-            if (Interlocked.Increment(ref arrived) == 5) gate.TrySetResult();
+            if (Interlocked.Increment(ref arrived) == 10) gate.TrySetResult();
             await gate.Task.WaitAsync(TimeSpan.FromSeconds(20));
         };
         try
         {
-            var tasks = Enumerable.Range(0, 5).Select(async i =>
+            var tasks = Enumerable.Range(0, 10).Select(async i =>
             {
                 using var client = Client();
                 using var response = await client.PostAsJsonAsync(Path(b), Request(s, phone: $"guest{i}"));
                 return response.StatusCode;
             }).ToArray();
             var results = await Task.WhenAll(tasks);
-            Assert.Equal(5, arrived);
-            Assert.Equal(5, connections.Distinct().Count());
+            Assert.Equal(10, arrived);
+            Assert.Equal(10, connections.Distinct().Count());
             Assert.Equal(1, results.Count(r => r == HttpStatusCode.Created));
-            Assert.Equal(4, results.Count(r => r == HttpStatusCode.Conflict));
+            Assert.Equal(9, results.Count(r => r == HttpStatusCode.Conflict));
         }
         finally { factory.Commands.BeforeReader = null; gate.TrySetResult(); }
         await Inspect(async db =>
         {
-            Assert.Equal(1, await db.Appointments.CountAsync(a => a.BusinessId == b.Id));
-            Assert.Equal(1, await db.Customers.CountAsync(c => c.BusinessId == b.Id));
+            var appointment = await db.Appointments.SingleAsync(a => a.BusinessId == b.Id);
+            var customer = await db.Customers.SingleAsync(c => c.BusinessId == b.Id);
+            Assert.Equal(customer.Id, appointment.CustomerId);
         });
     }
 
@@ -217,6 +219,7 @@ public sealed class BookingCreationTests(BookingCreationTestFactory factory) : I
 
     [Theory]
     [InlineData(1, 201, 2)] [InlineData(4, 500, 4)] [InlineData(5, 500, 4)]
+    [Trait("Category", "Concurrency")]
     public async Task SimulatedWrappedSql1205_ReplaysWholeTransactionWithFreshContexts(int failures, int status, int attempts)
     {
         var (b, s) = await Seed(); int reads = 0, inserts = 0;
@@ -235,13 +238,43 @@ public sealed class BookingCreationTests(BookingCreationTestFactory factory) : I
             using var client = Client(); using var response = await client.PostAsJsonAsync(Path(b), Request(s));
             Assert.Equal(status, (int)response.StatusCode); Assert.Equal(attempts, reads); Assert.Equal(attempts, inserts);
             Assert.Equal(attempts, factory.Diagnostics.AttemptContexts.Distinct().Count());
-            if (status == 500) Assert.DoesNotContain("1205", await response.Content.ReadAsStringAsync());
+            if (status == 500) AssertNoSql1205Leak(await response.Content.ReadAsStringAsync());
         }
         finally { factory.Commands.BeforeReader = null; }
         await Inspect(async db => { Assert.Equal(status == 201 ? 1 : 0, await db.Appointments.CountAsync(a => a.BusinessId == b.Id)); Assert.Equal(status == 201 ? 1 : 0, await db.Customers.CountAsync(c => c.BusinessId == b.Id)); });
     }
 
+    private static void AssertNoSql1205Leak(string response)
+    {
+        using var document = JsonDocument.Parse(response);
+        var properties = document.RootElement.EnumerateObject().ToArray();
+        var trace = Assert.Single(properties, p => p.NameEquals("traceId"));
+        Assert.Equal(JsonValueKind.String, trace.Value.ValueKind);
+        Assert.Matches("^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$", trace.Value.GetString()!);
+        foreach (var property in properties.Where(p => !p.NameEquals("traceId")))
+        {
+            Assert.DoesNotContain("1205", property.Name);
+            Assert.DoesNotContain("1205", property.Value.GetRawText());
+        }
+    }
+
     [Fact]
+    public void SqlLeakAssertion_AcceptsTraceIdContaining1205()
+    {
+        AssertNoSql1205Leak("""{"title":"An unexpected error occurred.","status":500,"traceId":"00-00000000000000000000000000001205-0000000000000001-01"}""");
+    }
+
+    [Theory]
+    [InlineData("""{"detail":"SQL Server error 1205","traceId":"00-00000000000000000000000000001205-0000000000000001-01"}""")]
+    [InlineData("""{"extensions":{"errorNumber":1205},"traceId":"00-00000000000000000000000000001205-0000000000000001-01"}""")]
+    [InlineData("""{"traceId":"SQL Server error 1205"}""")]
+    public void SqlLeakAssertion_RejectsSqlDetails(string response)
+    {
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => AssertNoSql1205Leak(response));
+    }
+
+    [Fact]
+    [Trait("Category", "Concurrency")]
     public async Task ActualSqlServerDeadlock_BookingIsVictimAndWholeTransactionRecovers()
     {
         var (b, s) = await Seed();
@@ -331,6 +364,7 @@ public sealed class BookingCreationTests(BookingCreationTestFactory factory) : I
     }
 
     [Fact]
+    [Trait("Category", "Concurrency")]
     public async Task ConcurrentAdjacentSlotsBothCommit()
     {
         var (b, s) = await Seed(); var arrived = 0;
@@ -382,6 +416,7 @@ public sealed class BookingCreationTests(BookingCreationTestFactory factory) : I
     }
 
     [Fact]
+    [Trait("Category", "Concurrency")]
     public async Task CollisionAndDeadlocksShareThreeRetryBudget()
     {
         var (b, s) = await Seed(); using var client = Client();

@@ -31,6 +31,7 @@ public class AvailabilityEndpointTests(AvailabilityTestFactory factory, Xunit.Ab
     }
 
     [Fact]
+    [Trait("Category", "Concurrency")]
     public async Task ConcurrentPutsWithSameETag_CommitOnlyTheWinner()
     {
         var owner = await OwnerAsync();
@@ -53,7 +54,8 @@ public class AvailabilityEndpointTests(AvailabilityTestFactory factory, Xunit.Ab
             if (Interlocked.Increment(ref arrivals) == 2) both.TrySetResult();
             await both.Task.WaitAsync(TimeSpan.FromSeconds(15));
         };
-        var results = await Task.WhenAll(Put(owner.Client, initial.Tag, Schedule(1)), Put(owner.Client, initial.Tag, Schedule(2)));
+        var payloads = new[] { Schedule(1), Schedule(2) };
+        var results = await Task.WhenAll(payloads.Select(payload => Put(owner.Client, initial.Tag, payload)));
         var winner = Array.FindIndex(results, r => r.StatusCode == HttpStatusCode.OK);
         Assert.InRange(winner, 0, 1);
         Assert.Equal(HttpStatusCode.PreconditionFailed, results[1 - winner].StatusCode);
@@ -62,10 +64,27 @@ public class AvailabilityEndpointTests(AvailabilityTestFactory factory, Xunit.Ab
         var final = await ReadAsync(owner.Client);
         Assert.NotEqual(initial.Tag, final.Tag);
         Assert.Equal(results[winner].Headers.ETag!.Tag, final.Tag);
+        var winningPayload = payloads[winner];
         Assert.Equal(winner + 1, (int)Assert.Single(final.Data.WorkingPeriods).DayOfWeek);
         Assert.Equal(3, final.Data.UnavailablePeriods.Length);
         Assert.Equal(history, final.Data.UnavailablePeriods.Take(2).Select(p => p.Id));
         Assert.Equal($"future {winner + 1}", final.Data.UnavailablePeriods.Last().Reason);
+        Assert.Equal(winner + 1, (int)Assert.Single(final.Data.WorkingPeriods).DayOfWeek);
+        Assert.Equal("22:00:00.0000001", Assert.Single(final.Data.WorkingPeriods).StartTime.ToString("HH:mm:ss.fffffff"));
+        Assert.Equal("00:00:00", Assert.Single(final.Data.WorkingPeriods).EndTime.ToString("HH:mm:ss"));
+        Assert.True(Assert.Single(final.Data.WorkingPeriods).EndsAtMidnight);
+        Assert.Equal(new DateTime(2099, 6, 1, 8, 0, 0, DateTimeKind.Utc).AddTicks(1), final.Data.UnavailablePeriods.Last().StartDateTime);
+        Assert.Equal(new DateTime(2099, 6, 2, 12, 0, 0, DateTimeKind.Utc), final.Data.UnavailablePeriods.Last().EndDateTime);
+        Assert.Equal($"future {winner + 1}", final.Data.UnavailablePeriods.Last().Reason);
+        Assert.DoesNotContain($"future {2 - winner}", final.Json);
+        var winningJson = JsonSerializer.Serialize(winningPayload, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.Contains($"\"dayOfWeek\":{winner + 1}", winningJson);
+        Assert.Contains("\"startTime\":\"22:00:00.0000001\"", winningJson);
+        Assert.Contains("\"endTime\":\"00:00:00\"", winningJson);
+        Assert.Contains("\"endsAtMidnight\":true", winningJson);
+        Assert.Contains("2099-06-01T08:00:00.0000001Z", winningJson);
+        Assert.Contains("2099-06-02T12:00:00Z", winningJson);
+        Assert.Contains($"future {winner + 1}", winningJson);
         Assert.Equal(initialBusiness, await BusinessFieldsAsync(owner.Id));
         Assert.Equal(otherInitial, await ReadAsync(other.Client));
         await AssertPersistedAsync(owner.Id, final);
@@ -98,6 +117,7 @@ public class AvailabilityEndpointTests(AvailabilityTestFactory factory, Xunit.Ab
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    [Trait("Category", "Concurrency")]
     public async Task PersistenceFailureAfterSql_RollsBackParentAndAllChildren(bool afterChildSql)
     {
         var owner = await OwnerAsync();
@@ -119,9 +139,11 @@ public class AvailabilityEndpointTests(AvailabilityTestFactory factory, Xunit.Ab
         Assert.True(fired);
         Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
         await AssertPersistedAsync(owner.Id, before);
+        await AssertNoOrphanedScheduleChildrenAsync(owner.Id, before);
     }
 
     [Fact]
+    [Trait("Category", "Concurrency")]
     public async Task Replacements_AdvanceVersionAndStalePutLeavesCommittedDataIntact()
     {
         var owner = await OwnerAsync();
@@ -418,8 +440,7 @@ public class AvailabilityEndpointTests(AvailabilityTestFactory factory, Xunit.Ab
 
     private async Task AssertPersistedAsync(Guid id, Snapshot expected)
     {
-        using var scope = factory.Services.CreateScope();
-        var db = scope.ServiceProvider.GetRequiredService<BookFlowDbContext>();
+        await using var db = new BookFlowDbContext(new DbContextOptionsBuilder<BookFlowDbContext>().UseSqlServer(factory.ConnectionString).Options);
         Assert.Equal(expected.Tag, AvailabilityETag.Format(await db.Businesses.Where(b => b.Id == id).Select(b => b.RowVersion).SingleAsync()));
         var working = await db.WorkingPeriods.Where(p => p.BusinessId == id).OrderBy(p => p.DayOfWeek).ThenBy(p => p.StartTime)
             .Select(p => new WorkingPeriodResponse(p.Id, p.DayOfWeek, p.StartTime, p.EndTime, p.EndsAtMidnight)).ToArrayAsync();
@@ -427,5 +448,15 @@ public class AvailabilityEndpointTests(AvailabilityTestFactory factory, Xunit.Ab
             .Select(p => new UnavailablePeriodResponse(p.Id, p.StartDateTime, p.EndDateTime, p.Reason)).ToArrayAsync();
         Assert.Equal(expected.Data.WorkingPeriods, working);
         Assert.Equal(expected.Data.UnavailablePeriods, unavailable);
+    }
+
+    private async Task AssertNoOrphanedScheduleChildrenAsync(Guid id, Snapshot expected)
+    {
+        await using var db = new BookFlowDbContext(new DbContextOptionsBuilder<BookFlowDbContext>().UseSqlServer(factory.ConnectionString).Options);
+        Assert.Equal(expected.Tag, AvailabilityETag.Format(await db.Businesses.Where(b => b.Id == id).Select(b => b.RowVersion).SingleAsync()));
+        Assert.Equal(expected.Data.WorkingPeriods.Length, await db.WorkingPeriods.CountAsync(p => p.BusinessId == id));
+        Assert.Equal(expected.Data.UnavailablePeriods.Length, await db.UnavailablePeriods.CountAsync(p => p.BusinessId == id));
+        Assert.Equal(0, await db.WorkingPeriods.CountAsync(p => !db.Businesses.Any(b => b.Id == p.BusinessId)));
+        Assert.Equal(0, await db.UnavailablePeriods.CountAsync(p => !db.Businesses.Any(b => b.Id == p.BusinessId)));
     }
 }

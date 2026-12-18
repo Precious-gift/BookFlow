@@ -111,7 +111,57 @@ public sealed class PublicAvailabilityEndpointTests(AvailabilityTestFactory fact
     private static void Fields(JsonElement element, params string[] fields) =>
         Assert.Equal(fields.Order(), element.EnumerateObject().Select(p => p.Name).Order());
 
+    [Theory]
+    [Trait("Category", "Concurrency")]
+    [InlineData("America/New_York", "2031-03-09", "01:30", "03:30", "2031-03-09T06:30:00Z")]
+    [InlineData("America/New_York", "2031-11-02", "01:15", "02:15", "2031-11-02T06:15:00Z")]
+    [InlineData("Asia/Kathmandu", "2031-03-09", "09:00", "10:00", "2031-03-09T03:15:00Z")]
+    public async Task SqlAvailabilityHonorsTimezoneTransitionBoundaries(string zone, string date, string start, string end, string expected)
+    {
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<BookFlowDbContext>();
+        var business = NewBusiness(db);
+        business.TimeZoneId = zone;
+        var service = AddService(business, "Timezone fixture");
+        service.DurationMinutes = 60;
+        business.WorkingPeriods.Add(new WorkingPeriod { DayOfWeek = DateOnly.Parse(date).DayOfWeek,
+            StartTime = TimeOnly.Parse(start), EndTime = TimeOnly.Parse(end) });
+        await db.SaveChangesAsync();
+        using var client = factory.CreateDefaultClient();
+        var json = await client.GetFromJsonAsync<JsonElement>(Path(business.Slug, service.Id) + $"?startDate={date}&endDate={date}");
+        var slot = Assert.Single(json.GetProperty("days")[0].GetProperty("slots").EnumerateArray());
+        Assert.Equal(expected, slot.GetProperty("startTimeUtc").GetString());
+        Assert.Equal(DateTimeOffset.Parse(expected).AddHours(1), slot.GetProperty("endTimeUtc").GetDateTimeOffset());
+    }
+
     [Fact]
+    [Trait("Category", "Concurrency")]
+    public async Task SqlAvailabilityHonorsSplitShiftsAndMidnightCoverage()
+    {
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<BookFlowDbContext>();
+        var business = NewBusiness(db);
+        business.TimeZoneId = "Asia/Kathmandu";
+        var service = AddService(business, "Overnight fixture");
+        service.DurationMinutes = 60;
+        business.WorkingPeriods.Add(new WorkingPeriod { DayOfWeek = DayOfWeek.Sunday, StartTime = new(9, 0), EndTime = new(10, 0) });
+        business.WorkingPeriods.Add(new WorkingPeriod { DayOfWeek = DayOfWeek.Sunday, StartTime = new(11, 0), EndTime = new(12, 0) });
+        business.WorkingPeriods.Add(new WorkingPeriod { DayOfWeek = DayOfWeek.Sunday, StartTime = new(23, 0), EndTime = TimeOnly.MinValue, EndsAtMidnight = true });
+        business.WorkingPeriods.Add(new WorkingPeriod { DayOfWeek = DayOfWeek.Monday, StartTime = TimeOnly.MinValue, EndTime = new(1, 0) });
+        await db.SaveChangesAsync();
+        using var client = factory.CreateDefaultClient();
+        var json = await client.GetFromJsonAsync<JsonElement>(Path(business.Slug, service.Id) + "?startDate=2031-03-09&endDate=2031-03-10");
+        var days = json.GetProperty("days");
+        var slots = days[0].GetProperty("slots").EnumerateArray().ToArray();
+        Assert.Equal(new[] { "2031-03-09T03:15:00Z", "2031-03-09T05:15:00Z", "2031-03-09T17:15:00Z", "2031-03-09T17:30:00Z", "2031-03-09T17:45:00Z", "2031-03-09T18:00:00Z" }, slots.Select(s => s.GetProperty("startTimeUtc").GetString()));
+        Assert.All(slots, s => Assert.Equal(s.GetProperty("startTimeUtc").GetDateTimeOffset().AddHours(1), s.GetProperty("endTimeUtc").GetDateTimeOffset()));
+        var next = Assert.Single(days[1].GetProperty("slots").EnumerateArray());
+        Assert.Equal("2031-03-09T18:15:00Z", next.GetProperty("startTimeUtc").GetString());
+        Assert.Equal("2031-03-09T19:15:00Z", next.GetProperty("endTimeUtc").GetString());
+    }
+
+    [Fact]
+    [Trait("Category", "Concurrency")]
     public async Task ValidAvailabilityRequest_ReturnsAccurateUtcSlots()
     {
         using var scope = factory.Services.CreateScope();

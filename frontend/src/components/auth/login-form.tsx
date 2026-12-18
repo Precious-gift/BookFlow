@@ -4,9 +4,10 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { apiClient, ApiClientError } from '@/lib/api-client';
+import { ApiClientError } from '@/lib/api-client';
 import {
   CurrentUserLookupError,
+  loginCurrentSession,
   fetchCurrentUserWithQueryClient,
   roleDestination,
   type AuthenticatedUser,
@@ -85,10 +86,9 @@ export function LoginForm({ initialError, className = '' }: LoginFormProps) {
 
   const mutation = useMutation<AuthenticatedUser, unknown, LoginFormValues>({
     mutationFn: async (data) => {
-      await apiClient<void>('/api/v1/auth/login', {
-        method: 'POST',
-        body: { email: data.email.trim(), password: data.password },
-      });
+      await queryClient.cancelQueries();
+      queryClient.clear();
+      await loginCurrentSession(data.email.trim(), data.password);
 
       try {
         return await fetchCurrentUserWithQueryClient(queryClient);

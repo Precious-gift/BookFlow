@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { apiClient, type ApiClientError } from '@/lib/api-client';
+import { bootstrapCsrf } from '@/lib/csrf';
 
 export interface AuthenticatedUser {
   id: string;
@@ -36,10 +37,23 @@ export function fetchCurrentUserWithQueryClient(queryClient: QueryClient) {
  * Ends the current server-backed session. The API client attaches the established
  * CSRF header and same-origin credentials for this unsafe request.
  */
-export function logoutCurrentSession() {
-  return apiClient<void>('/api/v1/auth/logout', { method: 'POST' });
+export async function logoutCurrentSession() {
+  if (!await bootstrapCsrf()) throw new Error('Unable to refresh security token.');
+  await apiClient<void>('/api/v1/auth/logout', { method: 'POST' });
+  // Logout has already succeeded; a failed anonymous bootstrap must not be
+  // reported as a failed logout. Remove the stale token so later operations
+  // can bootstrap rather than reuse the previous identity's token.
+  if (!await bootstrapCsrf() && typeof document !== 'undefined') {
+    document.cookie = 'XSRF-TOKEN=; Max-Age=0; Path=/; SameSite=Lax';
+  }
 }
 
+/** Refresh both before and after login because antiforgery request tokens are identity-bound. */
+export async function loginCurrentSession(email: string, password: string) {
+  if (!await bootstrapCsrf()) throw new Error('Unable to refresh security token.');
+  await apiClient<void>('/api/v1/auth/login', { method: 'POST', body: { email, password } });
+  if (!await bootstrapCsrf()) throw new CurrentUserLookupError(new Error('Unable to refresh security token.'));
+}
 export interface ChangePasswordRequest {
   currentPassword: string;
   newPassword: string;

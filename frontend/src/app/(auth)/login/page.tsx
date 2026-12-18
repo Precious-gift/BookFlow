@@ -1,15 +1,20 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { useRouter } from 'next/navigation';
 import { LoginForm } from '@/components/auth/login-form';
 import { roleDestination, useCurrentUser } from '@/lib/auth';
 import { ApiClientError } from '@/lib/api-client';
 
+const subscribe = () => () => {};
+const adminDeniedSnapshot = () => new URLSearchParams(window.location.search).has('adminDenied');
+const serverSnapshot = () => false;
+
 export default function LoginPage() {
   const router = useRouter();
   const currentUser = useCurrentUser();
   const [passwordChanged, setPasswordChanged] = useState(false);
+  const adminDenied = useSyncExternalStore(subscribe, adminDeniedSnapshot, serverSnapshot);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -22,15 +27,15 @@ export default function LoginPage() {
   }, []);
 
   useEffect(() => {
-    if (!currentUser.data) return;
+    if (!currentUser.data || adminDenied || new URLSearchParams(window.location.search).has('adminDenied')) return;
 
     const destination = roleDestination(currentUser.data.role);
     if (destination) {
       router.replace(destination);
     }
-  }, [currentUser.data, router]);
+  }, [currentUser.data, router, adminDenied]);
 
-  if (currentUser.isPending || (currentUser.data && roleDestination(currentUser.data.role))) {
+  if (!adminDenied && (currentUser.isPending || (currentUser.data && roleDestination(currentUser.data.role)))) {
     return (
       <div className="flex min-h-64 w-full max-w-md items-center justify-center text-sm text-text-secondary" role="status">
         Checking your session...

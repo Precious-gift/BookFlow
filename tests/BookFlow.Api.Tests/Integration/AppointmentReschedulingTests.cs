@@ -79,6 +79,7 @@ public class AppointmentReschedulingTests(AvailabilityTestFactory factory)
     [Theory]
     [InlineData(AppointmentStatus.Completed)]
     [InlineData(AppointmentStatus.Cancelled)]
+    [Trait("Category", "Concurrency")]
     public async Task TerminalRejectionAndStalePrecedence(AppointmentStatus status)
     {
         var owner = await Owner(); var id = await Seed(owner.Id, status); var before = await Persisted(id);
@@ -88,6 +89,7 @@ public class AppointmentReschedulingTests(AvailabilityTestFactory factory)
     }
 
     [Fact]
+    [Trait("Category", "Concurrency")]
     public async Task SameSlotSelfExclusionInactiveCatalogAndPastAppointment()
     {
         var owner = await Owner(); var id = await Seed(owner.Id, AppointmentStatus.Pending); var before = await Persisted(id);
@@ -141,6 +143,7 @@ public class AppointmentReschedulingTests(AvailabilityTestFactory factory)
     [InlineData("adjacent", 200)]
     [InlineData("block", 409)]
     [InlineData("split", 409)]
+    [Trait("Category", "Concurrency")]
     public async Task EntireIntervalAcrossServicesAndBoundaries(string scenario, int code)
     {
         var owner = await Owner(); var id = await Seed(owner.Id, AppointmentStatus.Confirmed); var before = await Persisted(id);
@@ -166,6 +169,7 @@ public class AppointmentReschedulingTests(AvailabilityTestFactory factory)
     [InlineData("same")]
     [InlineData("different")]
     [InlineData("booking")]
+    [Trait("Category", "Concurrency")]
     public async Task CompetingSqlTransactionsCannotDoubleBook(string scenario)
     {
         var owner = await Owner(); var id = await Seed(owner.Id, AppointmentStatus.Pending); var before = await Persisted(id);
@@ -245,6 +249,7 @@ public class AppointmentReschedulingTests(AvailabilityTestFactory factory)
     [Theory]
     [InlineData(true, 200)]
     [InlineData(false, 409)]
+    [Trait("Category", "Concurrency")]
     public async Task EntireIntervalAcrossMidnight(bool adjacentCoverage, int code)
     {
         var owner = await Owner(); var id = await Seed(owner.Id, AppointmentStatus.Pending); var before = await Persisted(id);
@@ -261,6 +266,7 @@ public class AppointmentReschedulingTests(AvailabilityTestFactory factory)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    [Trait("Category", "Concurrency")]
     public async Task ActualSqlDeadlockReplaysWholeOperationWithOriginalToken(bool competingStatus)
     {
         var owner = await Owner(); var id = await Seed(owner.Id, AppointmentStatus.Pending); var before = await Persisted(id);
@@ -301,6 +307,7 @@ public class AppointmentReschedulingTests(AvailabilityTestFactory factory)
     }
 
     [Fact]
+    [Trait("Category", "Concurrency")]
     public async Task ConcurrentStatusAndRescheduleUseSqlOriginalRowVersion()
     {
         var owner = await Owner(); var id = await Seed(owner.Id, AppointmentStatus.Pending); var before = await Persisted(id);
@@ -333,6 +340,7 @@ public class AppointmentReschedulingTests(AvailabilityTestFactory factory)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    [Trait("Category", "Concurrency")]
     public async Task WrappedDeadlockAfterSqlWriteRollsBackAndHasBoundedReplay(bool exhaust)
     {
         var owner = await Owner(); var id = await Seed(owner.Id, AppointmentStatus.Pending); var before = await Persisted(id);

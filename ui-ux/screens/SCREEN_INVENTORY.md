@@ -22,11 +22,11 @@
 | CUS-03 | Public Booking — Customer Details | Customer | Full Name required (100 max), Phone required with ISO region selector, Email optional (256 max) | Responsive single-column form | Implemented in T-31 against the CUS-03 HTML export; region selector is integrated within Phone Number |
 | CUS-04 | Public Booking — Review | Customer | Appointment summary and edit shortcuts | Responsive summary | Required by foundation |
 | CUS-05 | Public Booking — Request Received | Customer | Server reference code, snapshot summary, Pending status, owner-confirmation wording | Responsive read-only confirmation | Live API/proxy/database journey verified against the request-received export; exact 1280/768/390/320 confirmation viewport checks remain outstanding; approved contact omission requires a separate corrective ticket |
-| ADM-01 | Admin Dashboard | Platform Administrator | Aggregate KPIs and recent platform activity | Responsive KPI grid | Planned in foundation |
-| ADM-02 | Businesses Directory | Platform Administrator | Search/filter/list of registered businesses | Table/cards responsive behavior | Planned in foundation |
-| ADM-03 | Business Details | Platform Administrator | Business profile, owner information, usage counts | Responsive details | Planned in foundation |
-| ADM-04 | Platform Usage | Platform Administrator | Basic platform volume/registration trends | Responsive charts/metrics | Planned in foundation |
-| ADM-05 | Admin Account & Security | Platform Administrator | Credentials/session logout | Responsive form | Planned in foundation |
+| ADM-01 | Admin Dashboard | Platform Administrator | Four aggregate KPIs and an aggregate-only activity summary | Responsive KPI grid | T-48 implemented; review pending |
+| ADM-02 | Businesses Directory | Platform Administrator | Search/filter/list of registered businesses | Table/cards responsive behavior | T-50 implemented; review and full regression result pending |
+| ADM-03 | Business Details | Platform Administrator | Business profile, owner information, usage counts and activation confirmation | Responsive details | T-53 live verification completed with noted limitations in development record |
+| ADM-04 | Platform Usage | Platform Administrator | Four aggregate KPIs and an aggregate-only activity summary | Responsive KPI grid | T-48 implemented; review pending |
+| ADM-05 | Admin Account & Security | Platform Administrator | Read-only account and session logout | Responsive account screen | Implemented (T-51; verification in progress) |
 
 ## State inventory
 

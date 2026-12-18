@@ -68,6 +68,7 @@ public class AppointmentDetailsTests(AvailabilityTestFactory factory, Xunit.Abst
     }
 
     [Fact]
+    [Trait("Category", "Concurrency")]
     public async Task ConcurrentWritesReachSqlWithSameOriginalTokenAndOnlyOneCommits()
     {
         var owner = await Owner();
@@ -149,6 +150,7 @@ public class AppointmentDetailsTests(AvailabilityTestFactory factory, Xunit.Abst
     }
 
     [Fact]
+    [Trait("Category", "Concurrency")]
     public async Task StaleTokenFailsBeforeSameStatusOrTransitionValidation()
     {
         var owner = await Owner();
